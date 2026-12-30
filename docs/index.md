@@ -29,6 +29,7 @@ flowchart LR
     * Custom DNS resolution for certain domain names
     * Conditional forwarding to external DNS server
     * Upstream resolvers can be defined per client group
+    * Optional recursive resolution, starting at the DNS root servers, without any upstream resolver
 
 - **Performance** - :rocket: Improves speed and performance in your network
 

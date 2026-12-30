@@ -190,7 +190,7 @@ This applies to all of them. The default strategy is blocking.
 
 | Parameter               | Type                                 | Mandatory | Default value | Description                                    |
 | ----------------------- | ------------------------------------ | --------- | ------------- | ---------------------------------------------- |
-| upstreams.groups        | map of name to upstream              | yes       |               | Upstream DNS servers to use, in groups.        |
+| upstreams.groups        | map of name to upstream              | yes, unless [recursion](#recursive-resolution) is enabled |               | Upstream DNS servers to use, in groups.        |
 | upstreams.init.strategy | enum (blocking, failOnError, fast)   | no        | blocking      | See [Init Strategy](#init-strategy) and below. |
 | upstreams.strategy      | enum (parallel_best, random, strict) | no        | parallel_best | Upstream server usage strategy.                |
 | upstreams.timeout              | duration                             | no        | 2s            | Upstream connection timeout.                          |
@@ -199,6 +199,8 @@ This applies to all of them. The default strategy is blocking.
 | upstreams.quic.keepAlivePeriod | duration                             | no        | 15s           | QUIC keep-alive interval to maintain connection.      |
 
 For `init.strategy`, the "init" is testing the given resolvers for each group. The potentially fatal error, depending on the strategy, is if a group has no functional resolvers.
+
+The upstream groups are optional if [recursive resolution](#recursive-resolution) is enabled: blocky does not use them then.
 
 Blocky pads every query that it sends to an upstream over DoT, DoH or DoQ to a multiple of 128 octets (the EDNS Padding
 option, [RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)), also the queries that it makes itself,
@@ -295,7 +297,7 @@ Use the [DNS Stamp Calculator](https://dnscrypt.info/stamps/) to create stamps f
     - DNS stamps with certificate hashes provide additional security through automatic certificate pinning
 
 !!! note
-    Blocky needs at least the configuration of the **default** group with at least one upstream DNS server. This group will be used as a fallback, if no client
+    Unless [recursive resolution](#recursive-resolution) is enabled, blocky needs at least the configuration of the **default** group with at least one upstream DNS server. This group will be used as a fallback, if no client
     specific resolver configuration is available.
 
     See [List of public DNS servers](additional_information.md#list-of-public-dns-servers) if you need some ideas, which public free DNS server you could use.
@@ -405,6 +407,54 @@ with an HTTPS or SVCB record whose `alpn` holds an empty identifier, is answered
           - 1.2.3.4
           - 9.8.7.6
     ```
+
+## Recursive resolution
+
+Blocky can resolve names itself instead of forwarding queries to external DNS resolvers. It asks the authoritative
+servers directly: first a DNS root server, then the servers of the top-level domain, and so on down to the servers of
+the queried name. No upstream has to be configured.
+
+| Parameter        | Type | Mandatory | Default value | Description                                                                   |
+| ---------------- | ---- | --------- | ------------- | ----------------------------------------------------------------------------- |
+| recursion.enable | bool | no        | false         | Resolve names recursively, starting at the DNS root servers, for all clients. |
+
+!!! example
+
+    ```yaml
+    recursion:
+      enable: true
+
+    # recommended
+    dnssec:
+      validate: true
+    ```
+
+Recursion takes the place of `upstreams.groups` for all clients. Groups that are configured are not used, not even as a
+fallback if recursion fails: the client gets SERVFAIL then. Blocking, caching, custom DNS, conditional upstreams, client
+name lookup and all other features work as with upstreams.
+
+- `upstreams.timeout` is the time limit for one query to one server. A whole resolution takes at most 5 times as long.
+  `upstreams.init` has no effect on recursion: blocky asks no server at startup.
+- `connectIPVersion` selects the address families of the servers. With `dual`, IPv4 addresses are asked first.
+- Outgoing connections to UDP and TCP port 53 of any host must be possible. Recursion does not work in a network that
+  blocks or redirects port 53.
+- The first lookup of a name is slower than with an upstream, since several servers are asked one after the other.
+  Blocky remembers the servers of a zone, and [caching](#caching) of the answers is recommended.
+- The [bootstrap DNS](#bootstrap-dns-configuration) is still used to resolve the hostnames of list sources and of
+  DoH/DoT upstreams, such as conditional ones.
+- The client subnet ([ECS](#edns-client-subnet-options)) is not sent to authoritative servers.
+- Queries with the RD (recursion desired) flag clear, zone transfers and classes other than IN are answered with REFUSED.
+
+!!! warning
+
+    Queries to authoritative servers are not encrypted, and each has the full queried name. Root servers and servers of
+    top-level domains see the full name of each query that reaches them. On the other hand, no single resolver
+    sees all of your queries.
+
+!!! tip
+
+    Enable [DNSSEC validation](#dnssec-validation) together with recursion. Without it, only random message IDs and
+    ports protect the plain DNS replies against spoofing.
 
 ## Bootstrap DNS configuration
 

@@ -30,6 +30,7 @@ const (
 	maxRecursionAliases = 10 // CNAMEs followed for one name
 	maxRecursionDepth   = 5  // nesting of lookups for name server addresses
 	maxGluelessLookups  = 3  // name servers without address looked up per delegation
+	maxStaleTimeouts    = 2  // silent servers of a cached delegation, before the parent zone is asked
 	recursionTimeouts   = 5  // overall deadline, as a multiple of upstreams.timeout
 )
 
@@ -411,62 +412,26 @@ func (r *recursion) lookup(
 		return replyResult{}, fmt.Errorf("limit reached: nesting depth of %d", maxRecursionDepth)
 	}
 
-	l := &nameLookup{run: r, name: name, qtype: qtype, do: do, depth: depth, asked: make(map[string]struct{})}
-	zone := r.resolver.closestDelegation(name, qtype)
+	l := &nameLookup{run: r, name: name, qtype: qtype, do: do, depth: depth}
 
-	var staleErr error
-
-	for {
-		result, err := l.askZone(ctx, zone)
-		if err != nil {
-			if isLimit(err) {
-				return replyResult{}, err
-			}
-
-			if _, learned := r.learned[zone.zone]; learned || zone.zone == rootZone {
-				// after a stale delegation, the error of its servers says more: they are asked only once
-				return replyResult{}, cmp.Or(staleErr, err)
-			}
-
-			// the zone may have got other servers since its delegation was cached: its parent zone knows
-			staleErr = err
-			zone = r.resolver.closestDelegation(parentName(zone.zone), dns.TypeNS)
-
-			continue
-		}
-
-		if result.kind != replyReferral {
-			return result, nil
-		}
-
-		zone = result.referral
-		r.learn(zone)
-	}
+	return l.descend(ctx, r.resolver.closestDelegation(name, qtype), "")
 }
 
 // delegationOf asks for the servers of zone, from the closest known zone above it down. If none has
 // an address, it looks up that of one of them.
 func (r *recursion) delegationOf(ctx context.Context, zone string) (*delegation, error) {
-	l := &nameLookup{run: r, name: zone, qtype: dns.TypeNS, asked: make(map[string]struct{})}
-	above := r.resolver.closestDelegation(parentName(zone), dns.TypeNS)
+	l := &nameLookup{run: r, name: zone, qtype: dns.TypeNS}
 
-	for {
-		result, err := l.askZone(ctx, above)
-		if err != nil {
-			return nil, err
-		}
-
-		if result.kind != replyReferral {
-			return nil, fmt.Errorf("no referral from zone %s", util.Obfuscate(above.zone))
-		}
-
-		if result.referral.zone == zone {
-			return l.withAnyAddress(ctx, r.resolver.withoutUnusable(result.referral)), nil
-		}
-
-		above = result.referral
-		r.learn(above)
+	result, err := l.descend(ctx, r.resolver.closestDelegation(parentName(zone), dns.TypeNS), zone)
+	if err != nil {
+		return nil, err
 	}
+
+	if result.kind != replyReferral {
+		return nil, fmt.Errorf("no referral to zone %s", util.Obfuscate(zone))
+	}
+
+	return l.withAnyAddress(ctx, r.resolver.withoutUnusable(result.referral)), nil
 }
 
 // spend takes one query from the budget. It fails when the recursion has to end.
@@ -491,17 +456,50 @@ type nameLookup struct {
 	qtype    uint16
 	do       bool
 	depth    int
-	asked    map[string]struct{} // addresses: each is asked once, and once more after a timeout
-	timedOut []net.IP            // addresses of the current zone to ask once more
+	asked    map[string]struct{} // addresses of the current zone: each is asked once, and once more after a timeout
+	timedOut []net.IP            // addresses of the current zone that did not reply in time
+
+	mayBeStale bool // the current zone was cached before this recursion
 }
 
-// askZone returns the first usable reply of the servers of zone. Without one it forgets the
-// delegation, so that the next query learns from the parent zone which servers the zone has now.
+// descend asks the servers of zone, and follows their referrals until a server answers, or refers to
+// the zone until
+func (l *nameLookup) descend(ctx context.Context, zone *delegation, until string) (replyResult, error) {
+	for {
+		result, err := l.askZone(ctx, zone)
+
+		switch {
+		case err != nil && (isLimit(err) || !l.run.mayBeStale(zone)):
+			return replyResult{}, err
+		case err != nil:
+			// the zone may have got other servers since its delegation was cached: its parent zone knows
+			zone = l.run.resolver.closestDelegation(parentName(zone.zone), dns.TypeNS)
+		case result.kind != replyReferral || result.referral.zone == until:
+			return result, nil
+		default:
+			zone = result.referral
+			l.run.learn(zone)
+		}
+	}
+}
+
+// mayBeStale reports whether zone was cached before this recursion
+func (r *recursion) mayBeStale(zone *delegation) bool {
+	_, learned := r.learned[zone.zone]
+
+	return !learned && zone.zone != rootZone
+}
+
+// askZone returns the first usable reply of the servers of zone. Without one it forgets the delegation.
+// A delegation that may be stale gets no second try, and few silent servers end it: the time is
+// needed to ask the parent zone, and then the servers that it names.
 func (l *nameLookup) askZone(ctx context.Context, zone *delegation) (replyResult, error) {
+	l.asked = make(map[string]struct{})
 	l.timedOut = nil
+	l.mayBeStale = l.run.mayBeStale(zone)
 
 	result, err := l.askZoneServers(ctx, zone)
-	if err != nil && !isLimit(err) {
+	if err != nil && !isLimit(err) && !l.mayBeStale {
 		result, err = l.askTimedOut(ctx, zone.zone, err)
 	}
 
@@ -512,6 +510,11 @@ func (l *nameLookup) askZone(ctx context.Context, zone *delegation) (replyResult
 	}
 
 	return result, nil
+}
+
+// givesUp reports whether enough servers of a delegation that may be stale were silent
+func (l *nameLookup) givesUp() bool {
+	return l.mayBeStale && len(l.timedOut) >= maxStaleTimeouts
 }
 
 // askTimedOut asks the servers of zone that did not reply in time once more, with the full timeout: a
@@ -555,7 +558,7 @@ func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (repl
 			continue
 		}
 
-		if lookups == maxGluelessLookups {
+		if lookups == maxGluelessLookups || l.givesUp() {
 			break
 		}
 
@@ -596,7 +599,7 @@ func (l *nameLookup) askLookedUp(
 
 		ips = slices.Concat(ips, found)
 		zone = zone.withAddresses(index, ips, qTypes[i+1:], expires)
-		l.run.resolver.delegations.put(zone)
+		l.run.resolver.delegations.update(zone)
 
 		result, askErr := l.askAddresses(ctx, zone.zone, found)
 		if askErr == nil || isLimit(askErr) {
@@ -679,6 +682,10 @@ func (l *nameLookup) askAddresses(ctx context.Context, zone string, ips []net.IP
 		}
 
 		err = fmt.Errorf("server %s: %w", address, askErr)
+
+		if l.givesUp() {
+			break
+		}
 
 		if logger := log.FromCtx(ctx); isDebugEnabled(logger) {
 			logger.Debugf("zone %s, asking the next server: %s", util.Obfuscate(zone), err)

@@ -572,7 +572,9 @@ var _ = Describe("RecursiveResolver", func() {
 				ContainSubstring("simulated timeout"),
 			)))
 			Expect(servers.asked).Should(Equal([]string{
-				simulatedExampleOrg + " www.example.org. A", simulatedOrg + " www.example.org. A",
+				simulatedExampleOrg + " www.example.org. A",
+				simulatedOrg + " www.example.org. A",
+				simulatedExampleOrg + " www.example.org. A",
 			}))
 
 			servers.forget()
@@ -604,6 +606,39 @@ var _ = Describe("RecursiveResolver", func() {
 			simulatedOrg + " www.example.org. A",
 			moved + " www.example.org. A",
 		}))
+	})
+
+	It("asks the parent zone in time if many servers of a cached zone are silent", func() {
+		silent := &delegation{zone: "example.org.", expires: time.Now().Add(time.Hour)}
+		for i := range 10 {
+			silent.servers = append(silent.servers, nameServer{
+				name: fmt.Sprintf("old%d.example.org.", i), ips: []net.IP{net.ParseIP(fmt.Sprintf("9.51.100.%d", 100+i))},
+			})
+		}
+
+		sut.delegations.put(silent)
+
+		timeouts := 0
+		sut.exchange = func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error) {
+			if _, ok := servers.handlers[server.String()]; !ok {
+				timeouts++
+
+				return nil, context.DeadlineExceeded
+			}
+
+			return servers.exchange(ctx, query, server)
+		}
+
+		Expect(resolved("www.example.org.", dns.TypeA)).Should(BeDNSRecord("www.example.org.", A, "9.0.113.2"))
+		Expect(timeouts).Should(Equal(maxStaleTimeouts))
+	})
+
+	It("asks the parent zone at the address of a server that is not responsible for the zone any more", func() {
+		sut.delegations.put(&delegation{zone: "example.org.", expires: time.Now().Add(time.Hour), servers: []nameServer{
+			{name: "ns.org.", ips: []net.IP{net.ParseIP(simulatedOrg)}},
+		}})
+		// refers to example.org. again, which is no answer of a server of that zone
+		Expect(resolved("www.example.org.", dns.TypeA)).Should(BeDNSRecord("www.example.org.", A, "9.0.113.2"))
 	})
 
 	It("takes no records of another zone", func() {

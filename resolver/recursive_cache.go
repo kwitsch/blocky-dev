@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/0xERR0R/blocky/cache"
@@ -61,6 +62,11 @@ func newDelegationCache(
 	}
 
 	if decorator != nil {
+		// another instance can have a larger maxTTL
+		if cfg.MaxTTL.IsAboveZero() {
+			c.entries = &limitedCache{ExpiringCache: c.entries, maxTTL: cfg.MaxTTL.ToDuration()}
+		}
+
 		decorated, err := decorator(c.entries)
 		if err != nil {
 			return nil, fmt.Errorf("failed to apply decorator to the recursion cache: %w", err)
@@ -119,6 +125,25 @@ func (c *delegationCache) put(d *delegation) {
 	}
 }
 
+// update keeps d, which has more addresses than the cached delegation, for as long as that one. If the
+// cached delegation has other servers by now, it is newer and stays.
+func (c *delegationCache) update(d *delegation) {
+	if c == nil {
+		return
+	}
+
+	sameName := func(a, b nameServer) bool { return a.name == b.name }
+
+	current := c.get(d.zone)
+	if current == nil || !slices.EqualFunc(current.servers, d.servers, sameName) {
+		return
+	}
+
+	if ttl := min(c.lifetime(d), time.Until(current.expires)); ttl > 0 {
+		c.entries.Put(d.zone, encodeDelegation(d), ttl)
+	}
+}
+
 func (c *delegationCache) remove(zone string) {
 	if c != nil {
 		c.removeLocal(zone)
@@ -128,6 +153,27 @@ func (c *delegationCache) remove(zone string) {
 func (c *delegationCache) clear() {
 	if c != nil {
 		c.entries.Clear()
+	}
+}
+
+// limitedCache limits how long an entry is kept
+type limitedCache struct {
+	cache.ExpiringCache[[]byte]
+
+	maxTTL time.Duration
+}
+
+func (c *limitedCache) Put(key string, val *[]byte, expiration time.Duration) {
+	c.ExpiringCache.Put(key, val, min(expiration, c.maxTTL))
+}
+
+// a decorator gets the reloaded entries of a prefetching cache from it
+var _ cache.ReloadPublishable[[]byte] = (*limitedCache)(nil)
+
+// SetReloadPublisher implements `cache.ReloadPublishable`.
+func (c *limitedCache) SetReloadPublisher(publish func(key string, val *[]byte, ttl time.Duration)) {
+	if inner, ok := c.ExpiringCache.(cache.ReloadPublishable[[]byte]); ok {
+		inner.SetReloadPublisher(publish)
 	}
 }
 

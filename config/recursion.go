@@ -30,7 +30,7 @@ type RecursionCaching struct {
 	Prefetch bool `default:"false" yaml:"prefetch"`
 	// Time window used to track how often a zone is used for prefetch eligibility.
 	PrefetchExpires Duration `default:"2h" yaml:"prefetchExpires"`
-	// A zone is prefetched if it was used more often than this within prefetchExpires.
+	// A zone is prefetched if it was used more often than this within prefetchExpires. 0: every cached zone is.
 	PrefetchThreshold int `default:"5" yaml:"prefetchThreshold"`
 	// Maximum number of zones tracked for prefetching (soft limit).
 	PrefetchMaxItemsCount int `default:"10000" yaml:"prefetchMaxItemsCount"`

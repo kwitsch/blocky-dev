@@ -125,7 +125,7 @@
                 },
                 "prefetchThreshold": {
                   "type": "integer",
-                  "description": "A zone is prefetched if it was used more often than this within prefetchExpires.",
+                  "description": "A zone is prefetched if it was used more often than this within prefetchExpires. 0: every cached zone is.",
                   "default": 5
                 },
                 "prefetchMaxItemsCount": {

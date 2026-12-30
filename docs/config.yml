@@ -62,7 +62,7 @@ upstreams:
       prefetch: true
       # optional: time window to track how often a zone is used. Default: 2h
       prefetchExpires: 2h
-      # optional: a zone is prefetched if it was used more often than this in the time window. Default: 5
+      # optional: a zone is prefetched if it was used more often than this in the time window. 0: every cached zone is. Default: 5
       prefetchThreshold: 5
       # optional: maximum number of zones tracked for prefetching (soft limit). Default: 10000
       prefetchMaxItemsCount: 10000

@@ -422,7 +422,7 @@ the queried name. This is an upstream group of its own, beside those of `upstrea
 | upstreams.recursion.caching.maxItemsCount         | int      | no        | 10000         | Maximum number of cached zones (soft limit).                                                     |
 | upstreams.recursion.caching.prefetch              | bool     | no        | false         | Look up the name servers of frequently used zones again when they expire.                        |
 | upstreams.recursion.caching.prefetchExpires       | duration | no        | 2h            | Time window to track how often a zone is used.                                                   |
-| upstreams.recursion.caching.prefetchThreshold     | int      | no        | 5             | A zone is prefetched if it was used more often than this in the time window.                     |
+| upstreams.recursion.caching.prefetchThreshold     | int      | no        | 5             | A zone is prefetched if it was used more often than this in the time window. 0: every cached zone is. |
 | upstreams.recursion.caching.prefetchMaxItemsCount | int      | no        | 10000         | Maximum number of zones tracked for prefetching (soft limit).                                    |
 
 The name decides which clients are resolved recursively, exactly as that of any other

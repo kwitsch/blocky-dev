@@ -121,6 +121,27 @@ var _ = Describe("Cache of the RecursiveResolver", func() {
 		Entry("not without maxTTL", time.Duration(0), time.Duration(0), 480*time.Hour, 480*time.Hour),
 	)
 
+	It("keeps added addresses no longer than the delegation, and not in place of a newer one", func() {
+		cfg.MinTTL = config.Duration(time.Hour)
+		c := newCache(nil)
+		added := newDelegationFor(time.Hour)
+		added.servers[1].ips = []net.IP{net.ParseIP("9.0.0.9")}
+
+		c.update(added)
+		Expect(c.get(zone)).Should(BeNil())
+
+		c.entries.Put(zone, encodeDelegation(newDelegationFor(0)), time.Minute)
+		c.update(added)
+		Expect(c.get(zone).servers[1].ips).Should(HaveLen(1))
+		Expect(c.get(zone).expires).Should(BeTemporally("<=", time.Now().Add(time.Minute)))
+
+		newer := newDelegationFor(time.Hour)
+		newer.servers[0].name = "new.example.com."
+		c.put(newer)
+		c.update(added)
+		Expect(c.get(zone).servers[0].name).Should(Equal("new.example.com."))
+	})
+
 	DescribeTable("ignores an entry that it cannot use",
 		func(entry string) {
 			c := newCache(nil)
@@ -237,6 +258,16 @@ var _ = Describe("Cache of the RecursiveResolver", func() {
 			Expect(servers.asked).Should(Equal([]string{
 				simulatedExampleCom + " www.example.com. A", simulatedExampleCom + " www.example.com. A",
 			}))
+		})
+
+		It("brings no zone for longer than maxTTL", func() {
+			newCache(share).put(newDelegationFor(time.Hour))
+			Eventually(func() bool { return srv.Exists("test:" + zone) }, "3s").Should(BeTrue())
+
+			cfg.MaxTTL = config.Duration(time.Minute)
+			known := newCache(share).get(zone)
+			Expect(known).ShouldNot(BeNil())
+			Expect(known.expires).Should(BeTemporally("<=", time.Now().Add(time.Minute)))
 		})
 
 		It("gets the zones that are reloaded", func() {

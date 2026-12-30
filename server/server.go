@@ -591,6 +591,18 @@ func createRedisCacheDecorator(
 	return &redisBridgeResult{decorator: decorator, bridge: bridge}, nil
 }
 
+// createUpstream returns the last resolver of the chain, which gets the answers that no resolver
+// above has: by recursion, or from the upstream groups
+func createUpstream(
+	ctx context.Context, cfg *config.Config, bootstrap *resolver.Bootstrap,
+) (resolver.Resolver, error) {
+	if cfg.Recursion.IsEnabled() {
+		return resolver.NewRecursiveResolver(ctx, cfg.Recursion, cfg.Upstreams.Timeout, cfg.ConnectIPVersion)
+	}
+
+	return resolver.NewUpstreamTreeResolver(ctx, cfg.Upstreams, bootstrap)
+}
+
 //nolint:funlen // one resolver after the other, and their chain
 func createQueryResolver(
 	ctx context.Context,
@@ -598,7 +610,7 @@ func createQueryResolver(
 	bootstrap *resolver.Bootstrap,
 	cacheDecorator resolver.CacheDecorator,
 ) (resolver.ChainedResolver, error) {
-	upstreamTree, utErr := resolver.NewUpstreamTreeResolver(ctx, cfg.Upstreams, bootstrap)
+	upstream, usErr := createUpstream(ctx, cfg, bootstrap)
 	blocking, blErr := resolver.NewBlockingResolver(ctx, cfg.Blocking, bootstrap)
 	queryLogging, qlErr := resolver.NewQueryLoggingResolver(ctx, cfg.QueryLog)
 	condUpstream, cuErr := resolver.NewConditionalUpstreamResolver(ctx, cfg.Conditional, cfg.Upstreams, bootstrap)
@@ -615,11 +627,11 @@ func createQueryResolver(
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
 	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
-	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
+	// Pass upstream to DNSSEC resolver so it can query for DNSKEY/DS records
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstream)
 
 	multiErr := multierror.Append(
-		multierror.Prefix(utErr, "upstream tree resolver: "),
+		multierror.Prefix(usErr, "upstream resolver: "),
 		multierror.Prefix(blErr, "blocking resolver: "),
 		multierror.Prefix(qlErr, "query logging resolver: "),
 		multierror.Prefix(cnErr, "client names resolver: "),
@@ -687,7 +699,7 @@ func createQueryResolver(
 		resolver.NewECSResolver(cfg.ECS),
 		condUpstream,
 		resolver.NewSpecialUseDomainNamesResolver(cfg.SUDN),
-		upstreamTree,
+		upstream,
 	)
 
 	return r, nil

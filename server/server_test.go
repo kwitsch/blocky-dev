@@ -1180,6 +1180,47 @@ var _ = Describe("Running DNS server", func() {
 				Expect(srv.http3PacketConns).To(BeEmpty())
 			})
 		})
+
+		Describe("choice of the last resolver", func() {
+			lastResolver := func(srv *Server) (last resolver.Resolver) {
+				resolver.ForEach(srv.queryResolver, func(res resolver.Resolver) { last = res })
+
+				return last
+			}
+
+			It("is recursive if recursion is enabled without upstream groups", func() {
+				cfg.Recursion.Enable = true
+				cfg.Upstreams.Groups = nil
+
+				srv, err := NewServer(ctx, &cfg)
+				Expect(err).Should(Succeed())
+				Expect(lastResolver(srv)).Should(BeAssignableToTypeOf(&resolver.RecursiveResolver{}))
+			})
+
+			It("is recursive if recursion is enabled with upstream groups", func() {
+				cfg.Recursion.Enable = true
+
+				srv, err := NewServer(ctx, &cfg)
+				Expect(err).Should(Succeed())
+				Expect(lastResolver(srv)).Should(BeAssignableToTypeOf(&resolver.RecursiveResolver{}))
+			})
+
+			It("is not recursive by default", func() {
+				srv, err := NewServer(ctx, &cfg)
+				Expect(err).Should(Succeed())
+				Expect(lastResolver(srv)).ShouldNot(BeAssignableToTypeOf(&resolver.RecursiveResolver{}))
+			})
+
+			It("fails without recursion and without upstream groups", func() {
+				cfg.Upstreams.Groups = nil
+
+				_, err := NewServer(ctx, &cfg)
+				Expect(err).Should(MatchError(SatisfyAll(
+					ContainSubstring("upstream resolver: "),
+					ContainSubstring("no external DNS resolvers configured"),
+				)))
+			})
+		})
 	})
 
 	Describe("Server start", Label("XX"), func() {

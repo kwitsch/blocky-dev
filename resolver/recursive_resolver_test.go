@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xERR0R/blocky/config"
@@ -423,6 +424,27 @@ var _ = Describe("RecursiveResolver", func() {
 			Expect(servers.asked).Should(Equal([]string{simulatedExampleOrg + " other.foreign.com. A"}))
 		})
 
+		It("are asked at their IPv6 address if the IPv4 address is unreachable", func() {
+			const v6 = "2a00::3"
+
+			sut.qTypes = config.IPVersionDual.QTypes()
+			servers.handlers[simulatedOrg] = serving("org.", records(
+				"example.org. 3600 IN NS ns.example.org.",
+				"ns.example.org. 3600 IN A "+simulatedExampleOrg,
+				"v6.org. 3600 IN NS ns.v6.org.",
+				"ns.v6.org. 3600 IN A 9.51.100.3",
+			))
+			servers.handlers["9.51.100.3"] = serving("v6.org.", records(
+				"ns.v6.org. 300 IN A 9.51.100.4", // does not respond
+				"ns.v6.org. 300 IN AAAA "+v6,
+			))
+			servers.handlers[simulatedCom] = serving("com.", records("six.com. 3600 IN NS ns.v6.org."))
+			servers.handlers[v6] = serving("six.com.", records("www.six.com. 300 IN A 9.0.113.6"))
+
+			Expect(resolved("www.six.com.", dns.TypeA)).Should(BeDNSRecord("www.six.com.", A, "9.0.113.6"))
+			Expect(servers.asked).Should(ContainElement("9.51.100.4 www.six.com. A"))
+		})
+
 		It("are skipped within their own zone", func() {
 			servers.handlers[simulatedCom] = serving("com.", records("noglue.com. 3600 IN NS ns.noglue.com."))
 
@@ -608,8 +630,38 @@ var _ = Describe("RecursiveResolver", func() {
 			))
 
 			_, err := resolve("www.a.com.", dns.TypeA)
-			Expect(err).Should(MatchError(ContainSubstring("nesting depth of 5")))
+			Expect(err).Should(MatchError(ContainSubstring("is already being looked up")))
 			Expect(servers.asked).Should(HaveLen(3))
+		})
+
+		It("goes on with the next name server after a cycle", func() {
+			servers.handlers[simulatedCom] = serving("com.", records(
+				"a.com. 3600 IN NS ns.b.com.",
+				"a.com. 3600 IN NS ns.example.org.",
+				"b.com. 3600 IN NS ns.a.com.",
+			))
+			servers.handlers[simulatedExampleOrg] = serving("example.org.", records(
+				"ns.example.org. 300 IN A 9.51.100.9",
+			))
+			servers.handlers["9.51.100.9"] = serving("a.com.", records("www.a.com. 300 IN A 9.0.113.7"))
+			servers.handlers[simulatedOrg] = serving("org.", records(
+				"example.org. 3600 IN NS ns.example.org.",
+				"ns.example.org. 3600 IN A "+simulatedExampleOrg,
+			))
+
+			Expect(resolved("www.a.com.", dns.TypeA)).Should(BeDNSRecord("www.a.com.", A, "9.0.113.7"))
+		})
+
+		It("ends a chain of name servers at the nesting depth", func() {
+			zone := make([]string, 0, 8)
+			for i := range 8 {
+				zone = append(zone, fmt.Sprintf("z%d.com. 3600 IN NS ns.z%d.com.", i, i+1))
+			}
+
+			servers.handlers[simulatedCom] = serving("com.", records(zone...))
+
+			_, err := resolve("www.z0.com.", dns.TypeA)
+			Expect(err).Should(MatchError(ContainSubstring("nesting depth of 5")))
 		})
 
 		It("ends at the overall deadline", func() {
@@ -632,7 +684,115 @@ var _ = Describe("RecursiveResolver", func() {
 			_, err := resolve("www.example.com.", dns.TypeA)
 			Expect(err).Should(MatchError(ContainSubstring("overall deadline")))
 			Expect(err).Should(MatchError(context.DeadlineExceeded))
-			Expect(asked).Should(BeNumerically("<=", 6))
+			// half of the timeout for each
+			Expect(asked).Should(BeNumerically("<=", 11))
+		})
+	})
+
+	Describe("lost replies", func() {
+		It("are asked for again", func() {
+			lost := false
+			sut.exchange = func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error) {
+				if server.String() == simulatedExampleCom && !lost {
+					lost = true
+
+					return nil, context.DeadlineExceeded
+				}
+
+				return servers.exchange(ctx, query, server)
+			}
+
+			Expect(resolved("www.example.com.", dns.TypeA)).Should(BeDNSRecord("www.example.com.", A, "9.0.113.1"))
+		})
+
+		It("are asked for only once more", func() {
+			asked := 0
+			sut.exchange = func(context.Context, *dns.Msg, net.IP) (*dns.Msg, error) {
+				asked++
+
+				return nil, context.DeadlineExceeded
+			}
+
+			_, err := resolve("www.example.com.", dns.TypeA)
+			Expect(err).Should(MatchError(context.DeadlineExceeded))
+			Expect(asked).Should(Equal(2))
+		})
+	})
+
+	Describe("identical concurrent questions", func() {
+		var (
+			asked   atomic.Int32
+			release chan struct{}
+		)
+
+		BeforeEach(func() {
+			asked.Store(0)
+			release = make(chan struct{})
+			sut.timeout = time.Minute
+			sut.exchange = func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error) {
+				// the first query waits, so that the other questions arrive while it is open
+				if asked.Add(1) == 1 {
+					<-release
+				}
+
+				return servers.exchange(ctx, query, server)
+			}
+		})
+
+		It("share one recursion, and each has its own response", func() {
+			responses := make(chan *model.Response, 5)
+
+			for range cap(responses) {
+				go func() {
+					defer GinkgoRecover()
+
+					responses <- resolved("www.example.com.", dns.TypeA)
+				}()
+			}
+
+			Consistently(asked.Load, "100ms").Should(BeNumerically("<=", 1))
+			close(release)
+
+			records := map[dns.RR]struct{}{}
+
+			for range cap(responses) {
+				var response *model.Response
+
+				Eventually(responses).Should(Receive(&response))
+				Expect(response).Should(BeDNSRecord("www.example.com.", A, "9.0.113.1"))
+
+				records[response.Res.Answer[0]] = struct{}{}
+			}
+
+			Expect(records).Should(HaveLen(cap(responses)))
+			Expect(asked.Load()).Should(BeNumerically("==", 3))
+		})
+
+		It("do not end for all when one caller gives up", func() {
+			cancelled, cancel := context.WithCancel(ctx)
+			first := make(chan error, 1)
+			second := make(chan *model.Response, 1)
+
+			go func() {
+				_, err := sut.Resolve(cancelled, newRequest("www.example.com.", dns.Type(dns.TypeA)))
+				first <- err
+			}()
+
+			Eventually(asked.Load).Should(BeNumerically("==", 1))
+
+			go func() {
+				defer GinkgoRecover()
+
+				second <- resolved("www.example.com.", dns.TypeA)
+			}()
+
+			Consistently(second, "100ms").ShouldNot(Receive())
+			cancel()
+			Eventually(first).Should(Receive(MatchError(context.Canceled)))
+			close(release)
+
+			Eventually(second).Should(Receive(BeDNSRecord("www.example.com.", A, "9.0.113.1")))
+			Expect(asked.Load()).Should(BeNumerically("==", 3))
 		})
 	})
 

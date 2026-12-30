@@ -433,7 +433,9 @@ Recursion takes the place of `upstreams.groups` for all clients. Groups that are
 fallback if recursion fails: the client gets SERVFAIL then. Blocking, caching, custom DNS, conditional upstreams, client
 name lookup and all other features work as with upstreams.
 
-- `upstreams.timeout` is the time limit for one query to one server. A whole resolution takes at most 5 times as long.
+- `upstreams.timeout` is the time limit for one query to one server. A server is first given half of that time; if no
+  other server of the zone replies, it is asked once more with the full time. A whole resolution takes at most 5 times
+  `upstreams.timeout`. Identical questions that arrive at the same time share one resolution.
   `upstreams.init` has no effect on recursion: blocky asks no server at startup.
 - `connectIPVersion` selects the address families of the servers. With `dual`, IPv4 addresses are asked first.
 - Outgoing connections to UDP and TCP port 53 of any host must be possible. Recursion does not work in a network that

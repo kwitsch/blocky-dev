@@ -19,6 +19,7 @@ import (
 	expirationcache "github.com/0xERR0R/expiration-cache"
 	rootmodel "github.com/kwitsch/dnsroot/pkg/model"
 	"github.com/miekg/dns"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -45,6 +46,7 @@ type RecursiveResolver struct {
 	qTypes      []dns.Type    // address types to look up for name servers
 	timeout     time.Duration // for one query to one server
 	delegations *expirationcache.ExpirationLRUCache[delegation]
+	flights     singleflight.Group // one recursion for identical concurrent questions
 	// exchange sends query to port 53 of server; a field so that tests can simulate the servers
 	exchange func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error)
 }
@@ -132,14 +134,10 @@ func (r *RecursiveResolver) Resolve(ctx context.Context, request *model.Request)
 
 	ctx, _ = r.log(ctx)
 
-	ctx, cancel := context.WithTimeout(ctx, recursionTimeouts*r.timeout)
-	defer cancel()
-
 	question := request.Req.Question[0]
 	opt := request.Req.IsEdns0()
-	run := &recursion{resolver: r, queries: maxRecursionQueries}
 
-	result, err := run.resolve(ctx, question.Name, question.Qtype, opt != nil && opt.Do())
+	result, err := r.resolveShared(ctx, question.Name, question.Qtype, opt != nil && opt.Do())
 	if err != nil {
 		return nil, fmt.Errorf("recursive resolution of %s failed: %w", util.Obfuscate(question.Name), err)
 	}
@@ -147,14 +145,60 @@ func (r *RecursiveResolver) Resolve(ctx context.Context, request *model.Request)
 	response := model.NewResponseWithRcode(request, result.rcode, model.ResponseTypeRESOLVED, "RESOLVED (recursive)")
 
 	// two aliases can have the same DNAME record or the same proof
-	response.Res.Answer = dns.Dedup(result.answer, nil)
-	response.Res.Ns = dns.Dedup(result.ns, nil)
+	// the records are shared with other callers, and each response can be modified
+	response.Res.Answer = dns.Dedup(copyRecords(result.answer), nil)
+	response.Res.Ns = dns.Dedup(copyRecords(result.ns), nil)
 
 	if opt != nil {
 		response.Res.SetEdns0(upstreamUDPBufferFloor, opt.Do())
 	}
 
 	return response, nil
+}
+
+// resolveShared resolves the question, with one recursion for identical concurrent questions: many
+// open queries for one question would make a forged reply more likely to match (RFC 5452 §5). The
+// recursion does not end with the context of a caller, only at its overall deadline. The result is
+// shared and must not be modified.
+func (r *RecursiveResolver) resolveShared(
+	ctx context.Context, name string, qtype uint16, do bool,
+) (replyResult, error) {
+	key := fmt.Sprintf("%s %d %t", dns.CanonicalName(name), qtype, do)
+
+	flight := r.flights.DoChan(key, func() (any, error) {
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recursionTimeouts*r.timeout)
+		defer cancel()
+
+		run := &recursion{resolver: r, queries: maxRecursionQueries, lookingUp: make(map[string]struct{})}
+
+		return run.resolve(sharedCtx, name, qtype, do)
+	})
+
+	select {
+	case <-ctx.Done():
+		return replyResult{}, ctx.Err()
+	case shared := <-flight:
+		if shared.Err != nil {
+			return replyResult{}, shared.Err
+		}
+
+		result, ok := shared.Val.(replyResult)
+		if !ok {
+			return replyResult{}, fmt.Errorf("unexpected result of type %T", shared.Val)
+		}
+
+		return result, nil
+	}
+}
+
+// copyRecords returns a deep copy of rrs
+func copyRecords(rrs []dns.RR) []dns.RR {
+	copies := make([]dns.RR, len(rrs))
+	for i, rr := range rrs {
+		copies[i] = dns.Copy(rr)
+	}
+
+	return copies
 }
 
 // servesRecursively reports whether recursion can answer query. A query with RD clear asks for what
@@ -256,10 +300,12 @@ func isLimit(err error) bool {
 	return ok
 }
 
-// recursion is the work for one Resolve call: its remaining queries, shared by nested lookups
+// recursion is the work for one question: its remaining queries, shared by nested lookups, and the
+// name servers whose address is being looked up
 type recursion struct {
-	resolver *RecursiveResolver
-	queries  int
+	resolver  *RecursiveResolver
+	queries   int
+	lookingUp map[string]struct{}
 }
 
 // resolve looks name up and follows its aliases. The result is that of the last name, with the
@@ -299,8 +345,9 @@ func (r *recursion) resolve(ctx context.Context, name string, qtype uint16, do b
 func (r *recursion) lookup(
 	ctx context.Context, name string, qtype uint16, do bool, depth int,
 ) (replyResult, error) {
+	// no limitError: only this name server is of no use, another one of the zone may be
 	if depth > maxRecursionDepth {
-		return replyResult{}, &limitError{limit: fmt.Sprintf("nesting depth of %d", maxRecursionDepth)}
+		return replyResult{}, fmt.Errorf("limit reached: nesting depth of %d", maxRecursionDepth)
 	}
 
 	l := &nameLookup{run: r, name: name, qtype: qtype, do: do, depth: depth, asked: make(map[string]struct{})}
@@ -338,18 +385,25 @@ func (r *recursion) spend(ctx context.Context) error {
 
 // nameLookup is the lookup of one name and type
 type nameLookup struct {
-	run   *recursion
-	name  string
-	qtype uint16
-	do    bool
-	depth int
-	asked map[string]struct{} // addresses: each is asked once
+	run      *recursion
+	name     string
+	qtype    uint16
+	do       bool
+	depth    int
+	asked    map[string]struct{} // addresses: each is asked once, and once more after a timeout
+	timedOut []net.IP            // addresses of the current zone to ask once more
 }
 
 // askZone returns the first usable reply of the servers of zone. Without one it forgets the
 // delegation, so that the next query learns from the parent zone which servers the zone has now.
 func (l *nameLookup) askZone(ctx context.Context, zone *delegation) (replyResult, error) {
+	l.timedOut = nil
+
 	result, err := l.askZoneServers(ctx, zone)
+	if err != nil && !isLimit(err) {
+		result, err = l.askTimedOut(ctx, zone.zone, err)
+	}
+
 	if err != nil {
 		l.run.resolver.delegations.Remove(zone.zone)
 
@@ -357,6 +411,21 @@ func (l *nameLookup) askZone(ctx context.Context, zone *delegation) (replyResult
 	}
 
 	return result, nil
+}
+
+// askTimedOut asks the servers of zone that did not reply in time once more, with the full timeout: a
+// UDP packet may have been lost. Without any such server it returns err.
+func (l *nameLookup) askTimedOut(ctx context.Context, zone string, err error) (replyResult, error) {
+	for _, ip := range l.timedOut {
+		result, askErr := l.ask(ctx, zone, ip, l.run.resolver.timeout)
+		if askErr == nil || isLimit(askErr) {
+			return result, askErr
+		}
+
+		err = fmt.Errorf("server %s: %w", ip, askErr)
+	}
+
+	return replyResult{}, err
 }
 
 // askZoneServers asks the servers of zone with known addresses, and then those whose address has to
@@ -409,9 +478,25 @@ func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (repl
 	return replyResult{}, err
 }
 
-// addressesOf looks up the addresses of a name server, of the first type that it has any of
+// addressesOf looks up the addresses of a name server, of all types: the server may be unreachable
+// with one address family
 func (l *nameLookup) addressesOf(ctx context.Context, server string) ([]net.IP, time.Time, error) {
-	err := fmt.Errorf("no address of name server %s", util.Obfuscate(server))
+	name := util.Obfuscate(server)
+
+	// a cycle can be answered from cached delegations alone, which the query budget does not limit
+	if _, cycle := l.run.lookingUp[server]; cycle {
+		return nil, time.Time{}, fmt.Errorf("name server %s is already being looked up", name)
+	}
+
+	l.run.lookingUp[server] = struct{}{}
+	defer delete(l.run.lookingUp, server)
+
+	var (
+		ips     []net.IP
+		expires time.Time
+	)
+
+	err := fmt.Errorf("no address of name server %s", name)
 
 	for _, qType := range l.run.resolver.qTypes {
 		result, lookupErr := l.run.lookup(ctx, server, uint16(qType), l.do, l.depth+1)
@@ -425,12 +510,24 @@ func (l *nameLookup) addressesOf(ctx context.Context, server string) ([]net.IP, 
 			continue
 		}
 
-		if ips, ttl := addressRecords(result.answer, server); len(ips) > 0 {
-			return ips, time.Now().Add(time.Duration(ttl) * time.Second), nil
+		found, ttl := addressRecords(result.answer, server)
+		if len(found) == 0 {
+			continue
 		}
+
+		foundExpires := time.Now().Add(time.Duration(ttl) * time.Second)
+		if len(ips) == 0 || foundExpires.Before(expires) {
+			expires = foundExpires
+		}
+
+		ips = append(ips, found...)
 	}
 
-	return nil, time.Time{}, err
+	if len(ips) == 0 {
+		return nil, time.Time{}, err
+	}
+
+	return ips, expires, nil
 }
 
 // askAddresses returns the first usable reply of the servers of zone at ips
@@ -445,9 +542,14 @@ func (l *nameLookup) askAddresses(ctx context.Context, zone string, ips []net.IP
 
 		l.asked[address] = struct{}{}
 
-		result, askErr := l.ask(ctx, zone, ip)
+		// half of the timeout, so that a silent server costs less: it is asked again if no other helps
+		result, askErr := l.ask(ctx, zone, ip, l.run.resolver.timeout/2)
 		if askErr == nil || isLimit(askErr) {
 			return result, askErr
+		}
+
+		if isTimeout(askErr) {
+			l.timedOut = append(l.timedOut, ip)
 		}
 
 		err = fmt.Errorf("server %s: %w", address, askErr)
@@ -461,7 +563,9 @@ func (l *nameLookup) askAddresses(ctx context.Context, zone string, ips []net.IP
 }
 
 // ask sends the question to a server of zone and returns what its reply says, if it is usable
-func (l *nameLookup) ask(ctx context.Context, zone string, server net.IP) (replyResult, error) {
+func (l *nameLookup) ask(
+	ctx context.Context, zone string, server net.IP, timeout time.Duration,
+) (replyResult, error) {
 	if err := l.run.spend(ctx); err != nil {
 		return replyResult{}, err
 	}
@@ -472,7 +576,7 @@ func (l *nameLookup) ask(ctx context.Context, zone string, server net.IP) (reply
 	query.RecursionDesired = false
 	query.SetEdns0(upstreamUDPBufferFloor, l.do)
 
-	queryCtx, cancel := context.WithTimeout(ctx, l.run.resolver.timeout)
+	queryCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	reply, err := l.run.resolver.exchange(queryCtx, query, server)

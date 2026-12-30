@@ -111,6 +111,17 @@
       "type": "object",
       "description": "Upstream DNS servers and strategy configuration."
     },
+    "recursion": {
+      "properties": {
+        "enable": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Recursive resolution, starting at the DNS root servers, in place of the upstream groups."
+    },
     "connectIPVersion": {
       "type": "string",
       "enum": [

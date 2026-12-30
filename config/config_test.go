@@ -1853,6 +1853,80 @@ var _ = Describe("Config with prefetching", func() {
 	)
 })
 
+var _ = Describe("Config with recursion", func() {
+	var c *Config
+
+	suiteBeforeEach()
+
+	BeforeEach(func() {
+		c = new(Config)
+		Expect(defaults.Set(c)).Should(Succeed())
+	})
+
+	const (
+		groupsWarning   = "upstreams.groups is not used"
+		cachingWarning  = "caching is disabled"
+		ecsWarning      = "no client subnet is sent to authoritative servers"
+		prefetchWarning = "Prefetching is enabled but there is more than one upstream group"
+	)
+
+	It("is disabled by default", func() {
+		Expect(c.Recursion.IsEnabled()).Should(BeFalse())
+	})
+
+	It("is enabled by the configuration file", func() {
+		cfgFile := helpertest.NewTmpFolder("recursion").CreateStringFile("config.yml",
+			"recursion:",
+			"  enable: true",
+		)
+
+		loaded, err := LoadConfig(cfgFile.Path, true)
+		Expect(err).Should(Succeed())
+		Expect(loaded.Recursion.IsEnabled()).Should(BeTrue())
+	})
+
+	It("does not warn without a reason", func() {
+		c.Recursion.Enable = true
+
+		Expect(c.validate(logger)).Should(Succeed())
+		Expect(hook.Messages).ShouldNot(ContainElement(Or(
+			ContainSubstring(groupsWarning),
+			ContainSubstring(cachingWarning),
+			ContainSubstring(ecsWarning),
+		)))
+	})
+
+	DescribeTable("warns about options that do not go with recursion",
+		func(warning string, change func()) {
+			change()
+
+			Expect(c.validate(logger)).Should(Succeed())
+			Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring(warning)), "recursion is disabled")
+
+			c.Recursion.Enable = true
+
+			Expect(c.validate(logger)).Should(Succeed())
+			Expect(hook.Messages).Should(ContainElement(ContainSubstring(warning)))
+		},
+		Entry("upstream groups", groupsWarning, func() {
+			c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}}
+		}),
+		Entry("no cache", cachingWarning, func() { c.Caching.MaxCachingTime = Duration(-1) }),
+		Entry("ECS forwarding", ecsWarning, func() { c.ECS.Forward = true }),
+		Entry("ECS IPv4 mask", ecsWarning, func() { c.ECS.IPv4Mask = 24 }),
+		Entry("ECS IPv6 mask", ecsWarning, func() { c.ECS.IPv6Mask = 56 }),
+	)
+
+	It("does not warn about prefetching with several upstream groups, which are not used", func() {
+		c.Recursion.Enable = true
+		c.Caching.Prefetching = true
+		c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}, "192.0.2.77": {{Host: "192.0.2.2"}}}
+
+		Expect(c.validate(logger)).Should(Succeed())
+		Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring(prefetchWarning)))
+	})
+})
+
 var _ = Describe("Config with RateLimit", func() {
 	It("exposes the RateLimit field", func() {
 		cfg := Config{}

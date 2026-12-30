@@ -268,6 +268,8 @@ func (b *BootstrappedUpstream) UnmarshalYAML(unmarshal func(any) error) error {
 type Config struct {
 	// Upstream DNS servers and strategy configuration.
 	Upstreams Upstreams `yaml:"upstreams"`
+	// Recursive resolution, starting at the DNS root servers, in place of the upstream groups.
+	Recursion Recursion `yaml:"recursion"`
 	// IP version used for outgoing connections (dual, v4, v6).
 	ConnectIPVersion IPVersion `yaml:"connectIPVersion"`
 	// Custom static DNS mappings and zone definitions.
@@ -518,8 +520,9 @@ type (
 )
 
 type (
-	FQDNOnly = toEnable
-	EDE      = toEnable
+	FQDNOnly  = toEnable
+	EDE       = toEnable
+	Recursion = toEnable
 )
 
 type toEnable struct {
@@ -1042,7 +1045,10 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 		return err
 	}
 
-	if cfg.Caching.IsEnabled() && cfg.Caching.Prefetching && len(cfg.Upstreams.Groups) > 1 {
+	cfg.warnRecursion(logger)
+
+	if cfg.Caching.IsEnabled() && cfg.Caching.Prefetching && len(cfg.Upstreams.Groups) > 1 &&
+		!cfg.Recursion.IsEnabled() {
 		logger.Warn("Prefetching is enabled but there is more than one upstream group. " +
 			"No answer is reloaded: a reload has no client, whose group it could ask.")
 	}
@@ -1061,6 +1067,27 @@ func (cfg *Config) validate(logger *logrus.Entry) error {
 	}
 
 	return cfg.RebindingProtection.validate()
+}
+
+// warnRecursion logs which options have no effect, or an unwanted one, together with recursion
+func (cfg *Config) warnRecursion(logger *logrus.Entry) {
+	if !cfg.Recursion.IsEnabled() {
+		return
+	}
+
+	if len(cfg.Upstreams.Groups) > 0 {
+		logger.Warn("recursion is enabled: upstreams.groups is not used, for no client and not as a fallback")
+	}
+
+	if !cfg.Caching.IsEnabled() {
+		logger.Warn("recursion is enabled but caching is disabled: " +
+			"every query is resolved from the closest known zone again")
+	}
+
+	if cfg.ECS.Forward || cfg.ECS.IPv4Mask > 0 || cfg.ECS.IPv6Mask > 0 {
+		logger.Warn("recursion is enabled: no client subnet is sent to authoritative servers, " +
+			"the ecs settings have no effect on them")
+	}
 }
 
 // ConvertPort converts string representation into a valid port (0 - 65535)

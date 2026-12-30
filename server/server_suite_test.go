@@ -41,5 +41,5 @@ func installLogHook() *capturedLog {
 	}
 }
 
-func (c *capturedLog) messages() []string { return c.hook.Messages }
+func (c *capturedLog) messages() []string { return c.hook.LoggedMessages() }
 func (c *capturedLog) uninstall()         { c.restore() }

@@ -1,6 +1,7 @@
 package log
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/sirupsen/logrus"
@@ -44,6 +45,15 @@ func (h *MockLoggerHook) Fire(entry *logrus.Entry) error {
 	h.Messages = append(h.Messages, entry.Message)
 
 	return nil
+}
+
+// LoggedMessages returns a copy of the messages logged so far.
+// Unlike reading Messages, it is safe while other goroutines still log.
+func (h *MockLoggerHook) LoggedMessages() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Clone(h.Messages)
 }
 
 // Reset clears the Messages slice, removing all logged messages.

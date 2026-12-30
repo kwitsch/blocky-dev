@@ -257,7 +257,8 @@ var _ = Describe("Config", func() {
 								SatisfyAll(
 									helpertest.BeDNSRecord("www.example.com.", helpertest.A, "1.2.3.4"),
 									helpertest.HaveTTL(BeNumerically("==", 3600)),
-								)),
+								),
+							),
 						))
 				})
 				It("Should support the $INCLUDE directive with a relative filename", func() {
@@ -278,7 +279,8 @@ var _ = Describe("Config", func() {
 								SatisfyAll(
 									helpertest.BeDNSRecord("www.example.com.", helpertest.A, "1.2.3.4"),
 									helpertest.HaveTTL(BeNumerically("==", 3600)),
-								)),
+								),
+							),
 						))
 				})
 			})
@@ -300,7 +302,8 @@ var _ = Describe("Config", func() {
 								SatisfyAll(
 									helpertest.BeDNSRecord("www.example.com.", helpertest.A, "1.2.3.4"),
 									helpertest.HaveTTL(BeNumerically("==", 3600)),
-								)),
+								),
+							),
 						))
 				})
 				It("Should support the $INCLUDE directive with a relative filename", func() {
@@ -321,7 +324,8 @@ var _ = Describe("Config", func() {
 								SatisfyAll(
 									helpertest.BeDNSRecord("www.example.com.", helpertest.A, "1.2.3.4"),
 									helpertest.HaveTTL(BeNumerically("==", 3600)),
-								)),
+								),
+							),
 						))
 				})
 			})
@@ -1864,36 +1868,54 @@ var _ = Describe("Config with recursion", func() {
 	})
 
 	const (
-		groupsWarning   = "upstreams.groups is not used"
-		cachingWarning  = "caching is disabled"
+		nameWarning     = "only clients with the name 'recursion' are resolved recursively"
+		cachingWarning  = "upstreams.recursion is enabled but caching is disabled"
+		zonesWarning    = "upstreams.recursion.caching is disabled"
 		ecsWarning      = "no client subnet is sent to authoritative servers"
 		prefetchWarning = "Prefetching is enabled but there is more than one upstream group"
 	)
 
-	It("is disabled by default", func() {
-		Expect(c.Recursion.IsEnabled()).Should(BeFalse())
-	})
-
-	It("is enabled by the configuration file", func() {
+	It("is read from the configuration file, without upstream groups", func() {
 		cfgFile := helpertest.NewTmpFolder("recursion").CreateStringFile("config.yml",
-			"recursion:",
-			"  enable: true",
+			"upstreams:",
+			"  recursion:",
+			"    enable: true",
+			"    name: own",
+			"    caching:",
+			"      minTTL: 5m",
+			"      maxTTL: 12h",
+			"      maxItemsCount: 500",
+			"      prefetch: true",
+			"      prefetchExpires: 1h",
+			"      prefetchThreshold: 3",
+			"      prefetchMaxItemsCount: 100",
 		)
 
 		loaded, err := LoadConfig(cfgFile.Path, true)
 		Expect(err).Should(Succeed())
-		Expect(loaded.Recursion.IsEnabled()).Should(BeTrue())
+		Expect(loaded.Upstreams.IsEnabled()).Should(BeTrue())
+		Expect(loaded.Upstreams.Recursion).Should(Equal(Recursion{
+			Enable: true,
+			Name:   "own",
+			Caching: RecursionCaching{
+				MinTTL: Duration(5 * time.Minute), MaxTTL: Duration(12 * time.Hour), MaxItemsCount: 500,
+				Prefetch: true, PrefetchExpires: Duration(time.Hour), PrefetchThreshold: 3, PrefetchMaxItemsCount: 100,
+			},
+		}))
 	})
 
 	It("does not warn without a reason", func() {
-		c.Recursion.Enable = true
+		c.Upstreams.Recursion.Enable = true
 
 		Expect(c.validate(logger)).Should(Succeed())
-		Expect(hook.Messages).ShouldNot(ContainElement(Or(
-			ContainSubstring(groupsWarning),
-			ContainSubstring(cachingWarning),
-			ContainSubstring(ecsWarning),
-		)))
+		Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring("recursion")))
+	})
+
+	It("rejects the name of another upstream group", func() {
+		c.Upstreams.Recursion = Recursion{Enable: true, Name: "default"}
+		c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}}
+
+		Expect(c.validate(logger)).Should(MatchError(ContainSubstring("already an upstream group 'default'")))
 	})
 
 	DescribeTable("warns about options that do not go with recursion",
@@ -1903,28 +1925,24 @@ var _ = Describe("Config with recursion", func() {
 			Expect(c.validate(logger)).Should(Succeed())
 			Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring(warning)), "recursion is disabled")
 
-			c.Recursion.Enable = true
+			c.Upstreams.Recursion.Enable = true
 
 			Expect(c.validate(logger)).Should(Succeed())
 			Expect(hook.Messages).Should(ContainElement(ContainSubstring(warning)))
 		},
-		Entry("upstream groups", groupsWarning, func() {
+		Entry("other groups and no name", nameWarning, func() {
+			c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}}
+		}),
+		Entry("prefetching with another group", prefetchWarning, func() {
+			c.Caching.Prefetching = true
 			c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}}
 		}),
 		Entry("no cache", cachingWarning, func() { c.Caching.MaxCachingTime = Duration(-1) }),
+		Entry("no cache for zones", zonesWarning, func() { c.Upstreams.Recursion.Caching.MaxTTL = Duration(-1) }),
 		Entry("ECS forwarding", ecsWarning, func() { c.ECS.Forward = true }),
 		Entry("ECS IPv4 mask", ecsWarning, func() { c.ECS.IPv4Mask = 24 }),
 		Entry("ECS IPv6 mask", ecsWarning, func() { c.ECS.IPv6Mask = 56 }),
 	)
-
-	It("does not warn about prefetching with several upstream groups, which are not used", func() {
-		c.Recursion.Enable = true
-		c.Caching.Prefetching = true
-		c.Upstreams.Groups = UpstreamGroups{"default": {{Host: "192.0.2.1"}}, "192.0.2.77": {{Host: "192.0.2.2"}}}
-
-		Expect(c.validate(logger)).Should(Succeed())
-		Expect(hook.Messages).ShouldNot(ContainElement(ContainSubstring(prefetchWarning)))
-	})
 })
 
 var _ = Describe("Config with RateLimit", func() {

@@ -211,7 +211,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("google.de.", A, "123.124.122.122"),
 							HaveTTL(BeNumerically("==", 123)),
-						))
+						),
+					)
 			})
 		})
 		Context("Custom DNS entry with exact match", func() {
@@ -221,7 +222,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("custom.lan.", A, "192.168.178.55"),
 							HaveTTL(BeNumerically("==", 3600)),
-						))
+						),
+					)
 			})
 		})
 		Context("Custom DNS entry with sub domain", func() {
@@ -231,7 +233,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("host.lan.home.", A, "192.168.178.56"),
 							HaveTTL(BeNumerically("==", 3600)),
-						))
+						),
+					)
 			})
 		})
 		Context("Custom DNS entry of one client", func() {
@@ -270,7 +273,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("host.fritz.box.", A, "192.168.178.2"),
 							HaveTTL(BeNumerically("==", 3600)),
-						))
+						),
+					)
 			})
 		})
 		Context("Conditional upstream blocking", func() {
@@ -280,7 +284,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("doubleclick.net.cn.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 			})
 		})
 		Context("Blocking default group", func() {
@@ -290,7 +295,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("doubleclick.net.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 			})
 		})
 		Context("Blocking default group with sub domain", func() {
@@ -300,7 +306,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("www.bild.de.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 			})
 		})
 		Context("no blocking default group with sub domain", func() {
@@ -310,7 +317,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("bild.de.", A, "123.124.122.122"),
 							HaveTTL(BeNumerically("<=", 123)),
-						))
+						),
+					)
 			})
 		})
 		Context("domain is on allow/denylist default group", func() {
@@ -320,7 +328,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("heise.de.", A, "123.124.122.122"),
 							HaveTTL(BeNumerically("<=", 123)),
-						))
+						),
+					)
 			})
 		})
 		Context("domain is on client specific allowlist", func() {
@@ -331,7 +340,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("heise.de.", A, "123.124.122.122"),
 							HaveTTL(BeNumerically("<=", 123)),
-						))
+						),
+					)
 			})
 		})
 		Context("block client allowlist only", func() {
@@ -342,7 +352,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("google.de.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 			})
 		})
 		Context("block client with 2 groups", func() {
@@ -354,14 +365,16 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("www.bild.de.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 
 				Expect(requestServer(ctx, util.NewMsgWithQuestion("youtube.com.", A))).
 					Should(
 						SatisfyAll(
 							BeDNSRecord("youtube.com.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 			})
 		})
 		Context("client with 1 group: no block if domain in other group", func() {
@@ -373,7 +386,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("www.bild.de.", A, "123.124.122.122"),
 							HaveTTL(BeNumerically("<=", 123)),
-						))
+						),
+					)
 			})
 		})
 		Context("block client with 1 group", func() {
@@ -385,7 +399,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							BeDNSRecord("youtube.com.", A, "0.0.0.0"),
 							HaveTTL(BeNumerically("==", 21600)),
-						))
+						),
+					)
 			})
 		})
 		Context("health check", func() {
@@ -415,7 +430,8 @@ var _ = Describe("Running DNS server", func() {
 					SatisfyAll(
 						HaveHTTPStatus(http.StatusOK),
 						HaveHTTPHeaderWithValue("Content-type", "text/html; charset=UTF-8"),
-					))
+					),
+				)
 			})
 		})
 	})
@@ -429,7 +445,8 @@ var _ = Describe("Running DNS server", func() {
 						HaveHTTPStatus(http.StatusOK),
 						HaveHTTPHeaderWithValue("Content-type", "text/yaml"),
 						HaveHTTPBody(docs.OpenAPI),
-					))
+					),
+				)
 			})
 		})
 		When("config schema URL is called", func() {
@@ -442,7 +459,8 @@ var _ = Describe("Running DNS server", func() {
 						HaveHTTPStatus(http.StatusOK),
 						HaveHTTPHeaderWithValue("Content-type", "application/json"),
 						HaveHTTPBody(docs.ConfigSchema),
-					))
+					),
+				)
 			})
 		})
 	})
@@ -548,7 +566,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							HaveHTTPStatus(http.StatusOK),
 							HaveHTTPHeaderWithValue("Content-type", "application/dns-message"),
-						))
+						),
+					)
 
 					rawMsg, err := io.ReadAll(resp.Body)
 					Expect(err).Should(Succeed())
@@ -573,7 +592,8 @@ var _ = Describe("Running DNS server", func() {
 						SatisfyAll(
 							HaveHTTPStatus(http.StatusOK),
 							HaveHTTPHeaderWithValue("Content-type", "application/dns-message"),
-						))
+						),
+					)
 					rawMsg, err := io.ReadAll(resp.Body)
 					Expect(err).Should(Succeed())
 
@@ -1140,7 +1160,8 @@ var _ = Describe("Running DNS server", func() {
 				Expect(srv.http3PacketConns).To(BeEmpty())
 
 				Expect(logHook.messages()).Should(ContainElement(
-					ContainSubstring("http3.enable is true but ports.https is empty")))
+					ContainSubstring("http3.enable is true but ports.https is empty"),
+				))
 			})
 		})
 
@@ -1165,7 +1186,8 @@ var _ = Describe("Running DNS server", func() {
 				Expect(srv.http3PacketConns).To(BeEmpty())
 
 				Expect(logHook.messages()).Should(ContainElement(
-					ContainSubstring("ports.proxyProtocol includes 'https'")))
+					ContainSubstring("ports.proxyProtocol includes 'https'"),
+				))
 			})
 		})
 
@@ -1189,7 +1211,7 @@ var _ = Describe("Running DNS server", func() {
 			}
 
 			It("is recursive if recursion is enabled without upstream groups", func() {
-				cfg.Recursion.Enable = true
+				cfg.Upstreams.Recursion.Enable = true
 				cfg.Upstreams.Groups = nil
 
 				srv, err := NewServer(ctx, &cfg)
@@ -1197,18 +1219,12 @@ var _ = Describe("Running DNS server", func() {
 				Expect(lastResolver(srv)).Should(BeAssignableToTypeOf(&resolver.RecursiveResolver{}))
 			})
 
-			It("is recursive if recursion is enabled with upstream groups", func() {
-				cfg.Recursion.Enable = true
+			It("depends on the client if recursion is enabled with upstream groups", func() {
+				cfg.Upstreams.Recursion.Enable = true
 
 				srv, err := NewServer(ctx, &cfg)
 				Expect(err).Should(Succeed())
-				Expect(lastResolver(srv)).Should(BeAssignableToTypeOf(&resolver.RecursiveResolver{}))
-			})
-
-			It("is not recursive by default", func() {
-				srv, err := NewServer(ctx, &cfg)
-				Expect(err).Should(Succeed())
-				Expect(lastResolver(srv)).ShouldNot(BeAssignableToTypeOf(&resolver.RecursiveResolver{}))
+				Expect(lastResolver(srv)).Should(BeAssignableToTypeOf(&resolver.UpstreamTreeResolver{}))
 			})
 
 			It("fails without recursion and without upstream groups", func() {
@@ -1216,7 +1232,7 @@ var _ = Describe("Running DNS server", func() {
 
 				_, err := NewServer(ctx, &cfg)
 				Expect(err).Should(MatchError(SatisfyAll(
-					ContainSubstring("upstream resolver: "),
+					ContainSubstring("upstream tree resolver: "),
 					ContainSubstring("no external DNS resolvers configured"),
 				)))
 			})
@@ -1520,7 +1536,8 @@ var _ = Describe("Running DNS server", func() {
 			m.EXPECT().Resolve(mock.Anything, mock.Anything).RunAndReturn(
 				func(_ context.Context, req *model.Request) (*model.Response, error) {
 					return &model.Response{Res: chain(req), RType: model.ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
-				})
+				},
+			)
 
 			return &Server{
 				queryResolver: m,
@@ -2488,7 +2505,8 @@ var _ = Describe("Running DNS server", func() {
 					res.SetReply(req.Req)
 
 					return &model.Response{Res: res, RType: model.ResponseTypeRESOLVED, Reason: "RESOLVED"}, nil
-				})
+				},
+			)
 
 			return &Server{
 				queryResolver: m,

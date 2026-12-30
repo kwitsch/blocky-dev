@@ -190,17 +190,16 @@ This applies to all of them. The default strategy is blocking.
 
 | Parameter               | Type                                 | Mandatory | Default value | Description                                    |
 | ----------------------- | ------------------------------------ | --------- | ------------- | ---------------------------------------------- |
-| upstreams.groups        | map of name to upstream              | yes, unless [recursion](#recursive-resolution) is enabled |               | Upstream DNS servers to use, in groups.        |
+| upstreams.groups        | map of name to upstream              | yes, unless [recursion](#recursive-resolution) is the default group |               | Upstream DNS servers to use, in groups.        |
 | upstreams.init.strategy | enum (blocking, failOnError, fast)   | no        | blocking      | See [Init Strategy](#init-strategy) and below. |
 | upstreams.strategy      | enum (parallel_best, random, strict) | no        | parallel_best | Upstream server usage strategy.                |
 | upstreams.timeout              | duration                             | no        | 2s            | Upstream connection timeout.                          |
 | upstreams.userAgent            | string                               | no        |               | HTTP User Agent when connecting to upstreams.         |
 | upstreams.quic.maxIdleTimeout  | duration                             | no        | 30s           | QUIC maximum idle timeout before closing connection.  |
 | upstreams.quic.keepAlivePeriod | duration                             | no        | 15s           | QUIC keep-alive interval to maintain connection.      |
+| upstreams.recursion            | object                               | no        |               | See [Recursive resolution](#recursive-resolution).    |
 
 For `init.strategy`, the "init" is testing the given resolvers for each group. The potentially fatal error, depending on the strategy, is if a group has no functional resolvers.
-
-The upstream groups are optional if [recursive resolution](#recursive-resolution) is enabled: blocky does not use them then.
 
 Blocky pads every query that it sends to an upstream over DoT, DoH or DoQ to a multiple of 128 octets (the EDNS Padding
 option, [RFC 8467 §4.1](https://www.rfc-editor.org/rfc/rfc8467#section-4.1)), also the queries that it makes itself,
@@ -297,7 +296,7 @@ Use the [DNS Stamp Calculator](https://dnscrypt.info/stamps/) to create stamps f
     - DNS stamps with certificate hashes provide additional security through automatic certificate pinning
 
 !!! note
-    Unless [recursive resolution](#recursive-resolution) is enabled, blocky needs at least the configuration of the **default** group with at least one upstream DNS server. This group will be used as a fallback, if no client
+    Unless [recursive resolution](#recursive-resolution) is the default group, blocky needs at least the configuration of the **default** group with at least one upstream DNS server. This group will be used as a fallback, if no client
     specific resolver configuration is available.
 
     See [List of public DNS servers](additional_information.md#list-of-public-dns-servers) if you need some ideas, which public free DNS server you could use.
@@ -408,30 +407,74 @@ with an HTTPS or SVCB record whose `alpn` holds an empty identifier, is answered
           - 9.8.7.6
     ```
 
-## Recursive resolution
+### Recursive resolution
 
 Blocky can resolve names itself instead of forwarding queries to external DNS resolvers. It asks the authoritative
 servers directly: first a DNS root server, then the servers of the top-level domain, and so on down to the servers of
-the queried name. No upstream has to be configured.
+the queried name. This is an upstream group of its own, beside those of `upstreams.groups` or without any of them.
 
-| Parameter        | Type | Mandatory | Default value | Description                                                                   |
-| ---------------- | ---- | --------- | ------------- | ----------------------------------------------------------------------------- |
-| recursion.enable | bool | no        | false         | Resolve names recursively, starting at the DNS root servers, for all clients. |
+| Parameter                                         | Type     | Mandatory | Default value | Description                                                                                      |
+| ------------------------------------------------- | -------- | --------- | ------------- | ------------------------------------------------------------------------------------------------ |
+| upstreams.recursion.enable                        | bool     | no        | false         | Enables the upstream group that resolves recursively.                                            |
+| upstreams.recursion.name                          | string   | no        | see below     | Name of this upstream group.                                                                     |
+| upstreams.recursion.caching.minTTL                | duration | no        | 0             | Minimum time that the name servers of a zone are cached, even if their TTL is smaller.           |
+| upstreams.recursion.caching.maxTTL                | duration | no        | 24h           | Maximum time that they are cached. 0: their TTL is used. Negative value: they are not cached.    |
+| upstreams.recursion.caching.maxItemsCount         | int      | no        | 10000         | Maximum number of cached zones (soft limit).                                                     |
+| upstreams.recursion.caching.prefetch              | bool     | no        | false         | Look up the name servers of frequently used zones again when they expire.                        |
+| upstreams.recursion.caching.prefetchExpires       | duration | no        | 2h            | Time window to track how often a zone is used.                                                   |
+| upstreams.recursion.caching.prefetchThreshold     | int      | no        | 5             | A zone is prefetched if it was used more often than this in the time window.                     |
+| upstreams.recursion.caching.prefetchMaxItemsCount | int      | no        | 10000         | Maximum number of zones tracked for prefetching (soft limit).                                    |
 
-!!! example
+The name decides which clients are resolved recursively, exactly as that of any other
+[upstream group](#upstream-groups): it can be a client name (with wildcards), an IP address, a client subnet or
+`default`. No other group can have the same name.
+
+- Without `upstreams.groups`, the default name is `default`, and all clients are resolved recursively, whatever the name.
+- With `upstreams.groups`, the default name is `recursion`. Only a client of this name uses the group then, so set the
+  name that fits. With `default`, recursion serves all clients that no other group is for.
+
+!!! example "Recursion for all clients"
 
     ```yaml
-    recursion:
-      enable: true
+    upstreams:
+      recursion:
+        enable: true
 
     # recommended
     dnssec:
       validate: true
     ```
 
-Recursion takes the place of `upstreams.groups` for all clients. Groups that are configured are not used, not even as a
-fallback if recursion fails: the client gets SERVFAIL then. Blocking, caching, custom DNS, conditional upstreams, client
-name lookup and all other features work as with upstreams.
+!!! example "Recursion for one subnet, and with a cache that is prefetched"
+
+    ```yaml
+    upstreams:
+      groups:
+        default:
+          - 5.9.164.112
+      recursion:
+        enable: true
+        name: 192.168.10.0/24
+        caching:
+          minTTL: 5m
+          prefetch: true
+    ```
+
+There is no fallback to another group if recursion fails: the client gets SERVFAIL then. Blocking, caching, custom DNS,
+conditional upstreams, client name lookup and all other features work as with other upstream groups.
+
+**Cache of the intermediate results**
+
+Blocky caches the name servers of each zone, with their addresses, so that a query starts at the closest known zone
+instead of the DNS root servers. This cache is independent of the one for the answers (see [caching](#caching)).
+
+If [redis](#redis) is enabled too, blocky loads this cache from redis at startup and synchronizes it with the other
+instances. Only instances with the same `connectIPVersion` share it. `/api/cache/flush` clears it together with the
+cache for the answers.
+
+If the cached name servers of a zone do not reply, blocky asks the parent zone for the current ones.
+
+**Notes**
 
 - `upstreams.timeout` is the time limit for one query to one server. A server is first given half of that time; if no
   other server of the zone replies, it is asked once more with the full time. A whole resolution takes at most 5 times
@@ -441,7 +484,7 @@ name lookup and all other features work as with upstreams.
 - Outgoing connections to UDP and TCP port 53 of any host must be possible. Recursion does not work in a network that
   blocks or redirects port 53.
 - The first lookup of a name is slower than with an upstream, since several servers are asked one after the other.
-  Blocky remembers the servers of a zone, and [caching](#caching) of the answers is recommended.
+  [Caching](#caching) of the answers is recommended.
 - The [bootstrap DNS](#bootstrap-dns-configuration) is still used to resolve the hostnames of list sources and of
   DoH/DoT upstreams, such as conditional ones.
 - The client subnet ([ECS](#edns-client-subnet-options)) is not sent to authoritative servers.
@@ -1296,6 +1339,7 @@ With following parameters you can tune the caching behavior:
 ## Redis
 
 Blocky can synchronize its cache and blocking state between multiple instances through redis.
+This includes the cache of [recursive resolution](#recursive-resolution), if that is enabled.
 Synchronization is disabled if no address is configured.
 
 | Parameter                | Type            | Mandatory | Default value | Description                                                         |

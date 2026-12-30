@@ -31,7 +31,7 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 	})
 
 	JustBeforeEach(func() {
-		sut, err = NewUpstreamTreeResolver(ctx, sutConfig, systemResolverBootstrap)
+		sut, err = NewUpstreamTreeResolver(ctx, sutConfig, systemResolverBootstrap, nil)
 	})
 
 	When("it has no configuration", func() {
@@ -79,6 +79,71 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 
 				_, ok := sut.(*StrictResolver)
 				Expect(ok).Should(BeTrue())
+			})
+		})
+	})
+
+	When("recursion is enabled", func() {
+		BeforeEach(func() {
+			sutConfig.Recursion.Enable = true
+			sutConfig.Groups = nil
+		})
+
+		It("returns the recursive resolver directly without other groups", func() {
+			Expect(err).ToNot(HaveOccurred())
+			Expect(sut).Should(BeAssignableToTypeOf(&RecursiveResolver{}))
+		})
+
+		When("it has a name of its own and no other group", func() {
+			BeforeEach(func() { sutConfig.Recursion.Name = "own" })
+
+			It("returns the recursive resolver directly", func() {
+				Expect(err).ToNot(HaveOccurred())
+				Expect(sut).Should(BeAssignableToTypeOf(&RecursiveResolver{}))
+			})
+		})
+
+		When("it is the default group beside another one", func() {
+			BeforeEach(func() {
+				sutConfig.Recursion.Name = upstreamDefaultCfgName
+				sutConfig.Groups = config.UpstreamGroups{"laptop": {{Host: "127.0.0.1"}}}
+			})
+
+			It("is chosen for the clients of no other group", func() {
+				Expect(err).ToNot(HaveOccurred())
+
+				tree := sut.(*UpstreamTreeResolver)
+				Expect(tree.branches).Should(HaveLen(2))
+				Expect(tree.branches[upstreamDefaultCfgName]).Should(BeAssignableToTypeOf(&RecursiveResolver{}))
+				Expect(func() { tree.FlushCaches(ctx) }).ShouldNot(Panic())
+			})
+		})
+
+		When("it is a group for a client network", func() {
+			BeforeEach(func() {
+				sutConfig.Recursion.Name = "192.0.2.0/24"
+				sutConfig.Groups = config.UpstreamGroups{upstreamDefaultCfgName: {{Host: "127.0.0.1"}}}
+			})
+
+			It("is chosen for the clients of the network", func() {
+				Expect(err).ToNot(HaveOccurred())
+
+				tree := sut.(*UpstreamTreeResolver)
+				logger, _ := log.NewMockEntry()
+				Expect(tree.upstreamGroupByClient(logger, newRequestWithClient("example.com.", A, "192.0.2.7"))).
+					Should(Equal("192.0.2.0/24"))
+				Expect(tree.upstreamGroupByClient(logger, newRequestWithClient("example.com.", A, "198.51.100.7"))).
+					Should(Equal(upstreamDefaultCfgName))
+			})
+		})
+
+		When("no group is the default one", func() {
+			BeforeEach(func() {
+				sutConfig.Groups = config.UpstreamGroups{"laptop": {{Host: "127.0.0.1"}}}
+			})
+
+			It("returns an error", func() {
+				Expect(err).To(MatchError(ContainSubstring("no external DNS resolvers configured")))
 			})
 		})
 	})
@@ -175,7 +240,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["default"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client specific resolver if client name matches exact", func() {
 				request := newRequestWithClient("example.com.", A, "192.168.178.55", "laptop")
@@ -186,7 +252,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["laptop"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client specific resolver if client name matches with wildcard", func() {
 				request := newRequestWithClient("example.com.", A, "192.168.178.55", "client-test-m")
@@ -197,7 +264,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["client-*-m"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client specific resolver if client name matches with range wildcard", func() {
 				request := newRequestWithClient("example.com.", A, "192.168.178.55", "client7")
@@ -208,7 +276,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["client[0-9]"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client specific resolver if client IP matches", func() {
 				request := newRequestWithClient("example.com.", A, "192.168.178.33", "noname")
@@ -219,7 +288,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["192.168.178.33"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client specific resolver if client name (containing IP) matches", func() {
 				request := newRequestWithClient("example.com.", A, "0.0.0.0", "192.168.178.33")
@@ -230,7 +300,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["192.168.178.33"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client specific resolver if client's CIDR (10.43.8.64 - 10.43.8.79) matches", func() {
 				request := newRequestWithClient("example.com.", A, "10.43.8.70", "noname")
@@ -241,7 +312,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["10.43.8.67/28"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use exact IP match before client name match", func() {
 				request := newRequestWithClient("example.com.", A, "192.168.178.33", "laptop")
@@ -252,7 +324,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["192.168.178.33"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use client name match before CIDR match", func() {
 				request := newRequestWithClient("example.com.", A, "10.43.8.70", "laptop")
@@ -263,7 +336,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							BeDNSRecord("example.com.", A, groups["laptop"]),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 			})
 			It("Should use one of the matching resolvers & log warning", func() {
 				logger, hook := log.NewMockEntry()
@@ -279,7 +353,8 @@ var _ = Describe("UpstreamTreeResolver", Label("upstreamTreeResolver"), func() {
 							),
 							HaveResponseType(ResponseTypeRESOLVED),
 							HaveReturnCode(dns.RcodeSuccess),
-						))
+						),
+					)
 
 				Expect(hook.Messages).Should(ContainElement(ContainSubstring("client matches multiple groups")))
 			})

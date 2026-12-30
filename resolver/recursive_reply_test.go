@@ -123,9 +123,9 @@ var _ = Describe("classifyReply", func() {
 			Expect(classified().referral.expires).Should(BeTemporally("~", expected, 10*time.Second))
 		})
 
-		It("lives for a day at most", func() {
-			reply.Ns = records("example.com. 604800 IN NS ns.example.org.")
-			expected := time.Now().Add(maxDelegationTTL)
+		It("lives as long as a TTL can be", func() {
+			reply.Ns = records("example.com. 4294967295 IN NS ns.example.org.")
+			expected := time.Now().Add(maxRecordTTL * time.Second)
 
 			Expect(classified().referral.expires).Should(BeTemporally("~", expected, 10*time.Second))
 		})

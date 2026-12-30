@@ -21,7 +21,7 @@ You can also browse the interactive API documentation (RapiDoc) documentation [o
 | GET    | `/api/blocking/disable` | Disable blocking globally (optional `duration`, `groups` query params). |
 | GET    | `/api/blocking/status`  | Return current blocking status as JSON.            |
 | POST   | `/api/lists/refresh`    | Refresh all allow/denylists.                       |
-| POST   | `/api/cache/flush`      | Clear the entire DNS response cache.               |
+| POST   | `/api/cache/flush`      | Clear the entire DNS response cache, and that of recursive resolution. |
 | POST   | `/api/query`            | Run a DNS query through Blocky and return the result as JSON. |
 | GET    | `/api/stats`            | In-memory DNS statistics over a rolling 24h window as JSON. Requires [statistics](configuration.md#statistics) to be enabled; returns `503` otherwise. |
 

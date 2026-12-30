@@ -51,7 +51,97 @@
             "type": "array"
           },
           "type": "object",
-          "description": "Named groups of upstream DNS resolvers; the \"default\" group is required."
+          "description": "Named groups of upstream DNS resolvers; the \"default\" group is required, unless recursion takes its place."
+        },
+        "recursion": {
+          "properties": {
+            "enable": {
+              "type": "boolean",
+              "description": "If true, blocky has an upstream group that resolves names recursively, starting at the DNS root servers.",
+              "default": false
+            },
+            "name": {
+              "type": "string",
+              "description": "Name of the upstream group. Default: \"default\" without other upstream groups, otherwise \"recursion\"."
+            },
+            "caching": {
+              "properties": {
+                "minTTL": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Minimum time that the name servers of a zone are cached, even if the TTL of their records is smaller.",
+                  "examples": [
+                    "30s",
+                    "1h"
+                  ]
+                },
+                "maxTTL": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Maximum time that the name servers of a zone are cached. If \u003c0, caching is disabled. If 0, the TTL is used.",
+                  "default": "24h",
+                  "examples": [
+                    "30s",
+                    "1h"
+                  ]
+                },
+                "maxItemsCount": {
+                  "type": "integer",
+                  "description": "Maximum number of cached zones (soft limit).",
+                  "default": 10000
+                },
+                "prefetch": {
+                  "type": "boolean",
+                  "description": "If true, the name servers of frequently used zones are looked up again when they expire.",
+                  "default": false
+                },
+                "prefetchExpires": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Time window used to track how often a zone is used for prefetch eligibility.",
+                  "default": "2h",
+                  "examples": [
+                    "30s",
+                    "1h"
+                  ]
+                },
+                "prefetchThreshold": {
+                  "type": "integer",
+                  "description": "A zone is prefetched if it was used more often than this within prefetchExpires.",
+                  "default": 5
+                },
+                "prefetchMaxItemsCount": {
+                  "type": "integer",
+                  "description": "Maximum number of zones tracked for prefetching (soft limit).",
+                  "default": 10000
+                }
+              },
+              "additionalProperties": false,
+              "type": "object",
+              "description": "Cache for the intermediate results: the name servers of each zone and their addresses."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "Upstream group that resolves names recursively, starting at the DNS root servers."
         },
         "strategy": {
           "type": "string",
@@ -110,17 +200,6 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Upstream DNS servers and strategy configuration."
-    },
-    "recursion": {
-      "properties": {
-        "enable": {
-          "type": "boolean",
-          "default": false
-        }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "description": "Recursive resolution, starting at the DNS root servers, in place of the upstream groups."
     },
     "connectIPVersion": {
       "type": "string",

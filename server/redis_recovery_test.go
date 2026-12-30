@@ -6,6 +6,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/0xERR0R/blocky/api"
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/evt"
 	"github.com/0xERR0R/blocky/model"
@@ -101,6 +102,31 @@ var _ = Describe("Optional Redis recovery", func() {
 		Eventually(func() int { return redisServer.Publish(redis.EventBridgeChannel, string(payload)) }).
 			WithTimeout(5 * time.Second).Should(BeNumerically(">", 0))
 		Eventually(received).Should(Receive(Equal(expected)))
+	}, SpecTimeout(15*time.Second))
+
+	It("loads the zones that recursion knows, and forgets them on a flush", func(ctx context.Context) {
+		redisServer, err := miniredis.Run()
+		Expect(err).Should(Succeed())
+		DeferCleanup(redisServer.Close)
+
+		const key = "blocky:recursion:dual:example.com."
+
+		Expect(redisServer.Set(key, `{"z":"example.com.","s":[{"n":"ns.example.com.","i":["9.0.0.1"]}]}`)).Should(Succeed())
+		redisServer.SetTTL(key, time.Hour)
+
+		cfg.Redis.Address = redisServer.Addr()
+		cfg.Upstreams.Groups = nil
+		cfg.Upstreams.Recursion.Enable = true
+
+		srv, err := NewServer(ctx, &cfg)
+		Expect(err).Should(Succeed())
+		DeferCleanup(func() { Expect(srv.Stop(ctx)).Should(Succeed()) })
+
+		impl, err := srv.createOpenAPIInterfaceImpl()
+		Expect(err).Should(Succeed())
+		_, err = impl.CacheFlush(ctx, api.CacheFlushRequestObject{})
+		Expect(err).Should(Succeed())
+		Expect(redisServer.Exists(key)).Should(BeFalse())
 	}, SpecTimeout(15*time.Second))
 
 	It("does not repeat blocking checks after the optional startup check fails", func(specCtx context.Context) {

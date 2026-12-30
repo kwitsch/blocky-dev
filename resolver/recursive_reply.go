@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"math"
 	"net"
 	"slices"
 	"time"
@@ -15,6 +16,9 @@ const (
 	maxNameServers       = 20 // of one zone
 	maxAddressesPerOwner = 8  // of one name server
 )
+
+// maxRecordTTL is the largest TTL of a record, in seconds (RFC 2181 §8)
+const maxRecordTTL = math.MaxInt32
 
 // replyKind says what a reply of an authoritative server means for the lookup of a name
 type replyKind int
@@ -133,7 +137,7 @@ func referredZone(reply *dns.Msg, name, zone string) string {
 // address of a name server outside zone is not taken from the reply: it has to be looked up.
 func newDelegation(reply *dns.Msg, cut, zone string) *delegation {
 	result := &delegation{zone: cut}
-	ttl := uint32(maxDelegationTTL / time.Second)
+	ttl := uint32(maxRecordTTL)
 
 	// indexed once: scanning the whole section for every name server would take quadratic time
 	glue := make(map[string][]dns.RR)
@@ -170,9 +174,9 @@ func newDelegation(reply *dns.Msg, cut, zone string) *delegation {
 }
 
 // addressRecords returns the addresses of owner (a canonical name) in rrs, and for how many
-// seconds they may be used: maxDelegationTTL at most. It returns maxAddressesPerOwner at most.
+// seconds they may be used. It returns maxAddressesPerOwner at most.
 func addressRecords(rrs []dns.RR, owner string) (ips []net.IP, ttl uint32) {
-	ttl = uint32(maxDelegationTTL / time.Second)
+	ttl = uint32(maxRecordTTL)
 
 	for _, rr := range rrs {
 		if len(ips) == maxAddressesPerOwner {

@@ -202,7 +202,9 @@ func NewServer(ctx context.Context, cfg *config.Config) (server *Server, err err
 		addRedisCloser(redisResult.bridge)
 	}
 
-	queryResolver, queryError := createQueryResolver(ctx, cfg, bootstrap, redisResult.decorator)
+	queryResolver, queryError := createQueryResolver(
+		ctx, cfg, bootstrap, redisResult.decorator, redisResult.recursionDecorator(cfg.ConnectIPVersion),
+	)
 	if queryError != nil {
 		return nil, queryError
 	}
@@ -553,6 +555,21 @@ func createRedisClient(ctx context.Context, cfg *config.Redis) (client *goredis.
 type redisBridgeResult struct {
 	decorator resolver.CacheDecorator
 	bridge    *redis.EventBusBridge
+
+	// newDecorator returns a decorator with its own keys and channel; nil without Redis
+	newDecorator func(prefix, channel string) resolver.CacheDecorator
+}
+
+// recursionDecorator returns the decorator for the cache of the recursive resolver. Only instances
+// with the same ipVersion share that cache: it has no addresses of the family that is not used.
+func (r *redisBridgeResult) recursionDecorator(ipVersion config.IPVersion) resolver.CacheDecorator {
+	if r.newDecorator == nil {
+		return nil
+	}
+
+	return r.newDecorator(
+		fmt.Sprintf("blocky:recursion:%s:", ipVersion), fmt.Sprintf("blocky_recursion_sync_%s", ipVersion),
+	)
 }
 
 func createRedisCacheDecorator(
@@ -573,34 +590,28 @@ func createRedisCacheDecorator(
 		logger().Warn("failed to create Redis event bridge: ", err)
 	}
 
-	decorator := func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
-		redisCache, err := cache.NewRedisExpiringByteCache(ctx, inner, redisConn, cache.RedisOptions[[]byte]{
-			Prefix:          "blocky:cache:",
-			Channel:         "blocky_cache_sync",
-			SkipInitialLoad: !connected,
-		})
-		if err != nil {
-			return nil, err
+	newDecorator := func(prefix, channel string) resolver.CacheDecorator {
+		return func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
+			redisCache, err := cache.NewRedisExpiringByteCache(ctx, inner, redisConn, cache.RedisOptions[[]byte]{
+				Prefix:          prefix,
+				Channel:         channel,
+				SkipInitialLoad: !connected,
+			})
+			if err != nil {
+				return nil, err
+			}
+
+			addCloser(redisCache)
+
+			return redisCache, nil
 		}
-
-		addCloser(redisCache)
-
-		return redisCache, nil
 	}
 
-	return &redisBridgeResult{decorator: decorator, bridge: bridge}, nil
-}
-
-// createUpstream returns the last resolver of the chain, which gets the answers that no resolver
-// above has: by recursion, or from the upstream groups
-func createUpstream(
-	ctx context.Context, cfg *config.Config, bootstrap *resolver.Bootstrap,
-) (resolver.Resolver, error) {
-	if cfg.Recursion.IsEnabled() {
-		return resolver.NewRecursiveResolver(ctx, cfg.Recursion, cfg.Upstreams.Timeout, cfg.ConnectIPVersion)
-	}
-
-	return resolver.NewUpstreamTreeResolver(ctx, cfg.Upstreams, bootstrap)
+	return &redisBridgeResult{
+		decorator:    newDecorator("blocky:cache:", "blocky_cache_sync"),
+		bridge:       bridge,
+		newDecorator: newDecorator,
+	}, nil
 }
 
 //nolint:funlen // one resolver after the other, and their chain
@@ -609,8 +620,9 @@ func createQueryResolver(
 	cfg *config.Config,
 	bootstrap *resolver.Bootstrap,
 	cacheDecorator resolver.CacheDecorator,
+	recursionDecorator resolver.CacheDecorator,
 ) (resolver.ChainedResolver, error) {
-	upstream, usErr := createUpstream(ctx, cfg, bootstrap)
+	upstreamTree, utErr := resolver.NewUpstreamTreeResolver(ctx, cfg.Upstreams, bootstrap, recursionDecorator)
 	blocking, blErr := resolver.NewBlockingResolver(ctx, cfg.Blocking, bootstrap)
 	queryLogging, qlErr := resolver.NewQueryLoggingResolver(ctx, cfg.QueryLog)
 	condUpstream, cuErr := resolver.NewConditionalUpstreamResolver(ctx, cfg.Conditional, cfg.Upstreams, bootstrap)
@@ -618,7 +630,8 @@ func createQueryResolver(
 	hostsFile, hfErr := resolver.NewHostsFileResolver(ctx, cfg.HostsFile, bootstrap)
 	// client name resolution consults local reverse sources (custom DNS, hosts file) before the rDNS upstream
 	clientNames, cnErr := resolver.NewClientNamesResolver(
-		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile)
+		ctx, cfg.ClientLookup, cfg.Upstreams, bootstrap, customDNS, hostsFile,
+	)
 	decorator := cacheDecorator
 	if !cfg.Caching.IsEnabled() {
 		decorator = nil
@@ -627,11 +640,11 @@ func createQueryResolver(
 	// cfg.DNSSEC gates the DO bit on prefetch reloads (they bypass the DNSSEC
 	// resolver above the cache).
 	cachingResolver, crErr := resolver.NewCachingResolver(ctx, cfg.Caching, cfg.DNSSEC, cfg.ECS, decorator)
-	// Pass upstream to DNSSEC resolver so it can query for DNSKEY/DS records
-	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstream)
+	// Pass upstreamTree to DNSSEC resolver so it can query for DNSKEY/DS records
+	dnssecResolver, dsErr := resolver.NewDNSSECResolver(ctx, cfg.DNSSEC, cfg.ECS, upstreamTree)
 
 	multiErr := multierror.Append(
-		multierror.Prefix(usErr, "upstream resolver: "),
+		multierror.Prefix(utErr, "upstream tree resolver: "),
 		multierror.Prefix(blErr, "blocking resolver: "),
 		multierror.Prefix(qlErr, "query logging resolver: "),
 		multierror.Prefix(cnErr, "client names resolver: "),
@@ -699,7 +712,7 @@ func createQueryResolver(
 		resolver.NewECSResolver(cfg.ECS),
 		condUpstream,
 		resolver.NewSpecialUseDomainNamesResolver(cfg.SUDN),
-		upstream,
+		upstreamTree,
 	)
 
 	return r, nil

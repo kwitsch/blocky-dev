@@ -21,8 +21,10 @@ type Upstreams struct {
 	Init Init `yaml:"init"`
 	// Timeout for upstream DNS connections; a value <= 0 is reset to the default.
 	Timeout Duration `default:"2s" yaml:"timeout"`
-	// Named groups of upstream DNS resolvers; the "default" group is required.
+	// Named groups of upstream DNS resolvers; the "default" group is required, unless recursion takes its place.
 	Groups UpstreamGroups `yaml:"groups"`
+	// Upstream group that resolves names recursively, starting at the DNS root servers.
+	Recursion Recursion `yaml:"recursion"`
 	// Strategy for selecting which upstream(s) to use per query (parallel_best, random, strict).
 	Strategy UpstreamStrategy `default:"parallel_best" yaml:"strategy"`
 	// HTTP User-Agent header sent when connecting to DoH upstream servers.
@@ -45,7 +47,7 @@ func (c *Upstreams) hasQuicUpstream() bool {
 	return false
 }
 
-func (c *Upstreams) validate(logger *logrus.Entry) {
+func (c *Upstreams) validate(logger *logrus.Entry) error {
 	defaults := mustDefault[Upstreams]()
 
 	if !c.Timeout.IsAboveZero() {
@@ -68,11 +70,13 @@ func (c *Upstreams) validate(logger *logrus.Entry) {
 			logger.Warn("upstreams.quic.keepAlivePeriod >= maxIdleTimeout, keep-alive won't prevent idle timeout")
 		}
 	}
+
+	return c.validateRecursion(logger)
 }
 
 // IsEnabled implements `config.Configurable`.
 func (c *Upstreams) IsEnabled() bool {
-	return len(c.Groups) != 0
+	return c.GroupCount() != 0
 }
 
 // LogConfig implements `config.Configurable`.
@@ -90,6 +94,11 @@ func (c *Upstreams) LogConfig(logger *logrus.Entry) {
 		for _, upstream := range upstreams {
 			logger.Infof("    - %s", upstream)
 		}
+	}
+
+	if c.Recursion.IsEnabled() {
+		logger.Infof("  %s: recursive", c.RecursionGroup())
+		log.WithIndent(logger, "    ", c.Recursion.LogConfig)
 	}
 
 	if c.hasQuicUpstream() {

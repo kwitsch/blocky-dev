@@ -11,11 +11,12 @@ import (
 )
 
 type PrefetchingExpiringLRUCache[T any] struct {
-	cache                   cache.ExpiringCache[cacheValue[T]]
+	cache                   *expirationcache.ExpirationLRUCache[cacheValue[T]]
 	prefetchingNameCache    cache.ExpiringCache[atomic.Uint32]
 	reloadFn                ReloadEntryFn[T]
 	prefetchThreshold       int
 	prefetchExpires         time.Duration
+	countHitsOnly           bool
 	onPrefetchEntryReloaded OnEntryReloadedCallback
 	onPrefetchCacheHit      expirationcache.OnCacheHitCallback
 
@@ -40,10 +41,13 @@ type ReloadEntryFn[T any] func(ctx context.Context, key string) (*T, time.Durati
 type PrefetchingOptions[T any] struct {
 	expirationcache.Options
 
-	ReloadFn                ReloadEntryFn[T]
-	PrefetchThreshold       int
-	PrefetchExpires         time.Duration
-	PrefetchMaxItemsCount   int
+	ReloadFn              ReloadEntryFn[T]
+	PrefetchThreshold     int
+	PrefetchExpires       time.Duration
+	PrefetchMaxItemsCount int
+	// CountHitsOnly counts only queries for keys that are in the cache. It keeps the keys that are
+	// never put from taking the place of the others, if many of them are asked for.
+	CountHitsOnly           bool
 	OnPrefetchAfterPut      expirationcache.OnAfterPutCallback
 	OnPrefetchEntryReloaded OnEntryReloadedCallback
 	OnPrefetchCacheHit      expirationcache.OnCacheHitCallback
@@ -61,6 +65,7 @@ func NewPrefetchingCache[T any](ctx context.Context, options PrefetchingOptions[
 		}),
 		prefetchExpires:         options.PrefetchExpires,
 		prefetchThreshold:       options.PrefetchThreshold,
+		countHitsOnly:           options.CountHitsOnly,
 		reloadFn:                options.ReloadFn,
 		onPrefetchEntryReloaded: options.OnPrefetchEntryReloaded,
 		onPrefetchCacheHit:      options.OnPrefetchCacheHit,
@@ -141,9 +146,11 @@ func (e *PrefetchingExpiringLRUCache[T]) Put(key string, val *T, expiration time
 
 // Get returns the value of cached entry with remained TTL. If entry is not cached, returns nil
 func (e *PrefetchingExpiringLRUCache[T]) Get(key string) (val *T, expiration time.Duration) {
-	e.trackCacheKeyQueryCount(key)
-
 	res, exp := e.cache.Get(key)
+
+	if res != nil || !e.countHitsOnly {
+		e.trackCacheKeyQueryCount(key)
+	}
 
 	if res == nil {
 		return nil, exp
@@ -155,6 +162,11 @@ func (e *PrefetchingExpiringLRUCache[T]) Get(key string) (val *T, expiration tim
 	}
 
 	return res.element, exp
+}
+
+// Remove removes the entry of key
+func (e *PrefetchingExpiringLRUCache[T]) Remove(key string) {
+	e.cache.Remove(key)
 }
 
 // TotalCount returns the total count of valid (not expired) elements

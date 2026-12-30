@@ -116,9 +116,12 @@ var _ = Describe("RecursiveResolver", func() {
 	)
 
 	newSUT := func(ipVersion config.IPVersion) *RecursiveResolver {
-		cfg := config.Recursion{Enable: true}
+		cfg, err := config.WithDefaults[config.Recursion]()
+		Expect(err).Should(Succeed())
 
-		res, err := NewRecursiveResolver(ctx, cfg, config.Duration(time.Second), ipVersion)
+		cfg.Enable = true
+
+		res, err := NewRecursiveResolver(ctx, cfg, config.Duration(time.Second), ipVersion, nil)
 		Expect(err).Should(Succeed())
 
 		return res.(*RecursiveResolver)
@@ -556,7 +559,7 @@ var _ = Describe("RecursiveResolver", func() {
 			}),
 		)
 
-		It("end the lookup if there is no other one, and the parent zone is asked next time", func() {
+		It("end the lookup if the parent zone knows no other one", func() {
 			resolved("www.example.org.", dns.TypeA)
 			servers.forget()
 
@@ -568,7 +571,9 @@ var _ = Describe("RecursiveResolver", func() {
 				ContainSubstring("zone example.org."),
 				ContainSubstring("simulated timeout"),
 			)))
-			Expect(servers.asked).Should(Equal([]string{simulatedExampleOrg + " www.example.org. A"}))
+			Expect(servers.asked).Should(Equal([]string{
+				simulatedExampleOrg + " www.example.org. A", simulatedOrg + " www.example.org. A",
+			}))
 
 			servers.forget()
 			servers.handlers[simulatedExampleOrg] = handler
@@ -578,6 +583,27 @@ var _ = Describe("RecursiveResolver", func() {
 				simulatedOrg + " www.example.org. A", simulatedExampleOrg + " www.example.org. A",
 			}))
 		})
+	})
+
+	It("asks the parent zone for the servers of a zone that has moved since it was cached", func() {
+		resolved("www.example.org.", dns.TypeA)
+		servers.forget()
+
+		const moved = "9.51.100.22"
+
+		servers.handlers[moved] = servers.handlers[simulatedExampleOrg]
+		delete(servers.handlers, simulatedExampleOrg)
+		servers.handlers[simulatedOrg] = serving("org.", records(
+			"example.org. 3600 IN NS ns.example.org.",
+			"ns.example.org. 3600 IN A "+moved,
+		))
+
+		resolved("www.example.org.", dns.TypeA)
+		Expect(servers.asked).Should(Equal([]string{
+			simulatedExampleOrg + " www.example.org. A",
+			simulatedOrg + " www.example.org. A",
+			moved + " www.example.org. A",
+		}))
 	})
 
 	It("takes no records of another zone", func() {

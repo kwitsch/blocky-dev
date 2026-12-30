@@ -1293,7 +1293,7 @@ var _ = Describe("CachingResolver", func() {
 					"192.0.2.77":           {ofClient.Start()},
 				}
 
-				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap, nil)
 				Expect(err).Should(Succeed())
 				sut.Next(tree)
 
@@ -2065,7 +2065,7 @@ var _ = Describe("CachingResolver", func() {
 					"203.0.113.0/24":       {ofSubnet.Start()},
 				}
 
-				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap)
+				tree, err := NewUpstreamTreeResolver(ctx, upstreams, systemResolverBootstrap, nil)
 				Expect(err).Should(Succeed())
 
 				ecs := config.ECS{Forward: true}

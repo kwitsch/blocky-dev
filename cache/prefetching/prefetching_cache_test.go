@@ -17,6 +17,25 @@ var _ = Describe("Prefetching expiration cache", func() {
 		ctx, cancelFn = context.WithCancel(context.Background())
 		DeferCleanup(cancelFn)
 	})
+	It("counts only hits with CountHitsOnly, and removes entries", func() {
+		cache := NewPrefetchingCache[string](ctx, PrefetchingOptions[string]{
+			CountHitsOnly: true, PrefetchThreshold: 1, PrefetchExpires: time.Minute,
+		})
+		v := "v1"
+
+		cache.Get("key1")
+		cache.Get("key1")
+		Expect(cache.shouldPrefetch("key1")).Should(BeFalse())
+
+		cache.Put("key1", &v, time.Minute)
+		cache.Get("key1")
+		cache.Get("key1")
+		Expect(cache.shouldPrefetch("key1")).Should(BeTrue())
+
+		cache.Remove("key1")
+		val, _ := cache.Get("key1")
+		Expect(val).Should(BeNil())
+	})
 	Describe("Basic operations", func() {
 		When("string cache was created", func() {
 			It("Initial cache should be empty", func() {

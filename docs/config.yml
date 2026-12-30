@@ -9,7 +9,7 @@ upstreams:
     # these external DNS resolvers will be used. Blocky picks 2 random resolvers from the list for each query
     # format for resolver: [net:]host[:port][/path][#commonname]. net could be empty (default, shortcut for tcp+udp), tcp+udp, tcp-tls, https (DoH) or quic (DoQ). If port is empty, default port will be used (53 for tcp+udp, 853 for tcp-tls and quic, 443 for https (DoH))
     # alternative format: DNS Stamp (sdns://...) - compact format that encodes all parameters including optional certificate hashes for automatic certificate pinning
-    # this configuration is mandatory unless recursion is enabled, please define at least one external DNS resolver
+    # this configuration is mandatory unless upstreams.recursion is the default group, please define at least one external DNS resolver
     default:
       # example for tcp+udp IPv4 server (https://digitalcourage.de/)
       - 5.9.164.112
@@ -43,11 +43,29 @@ upstreams:
     keepAlivePeriod: 15s
   # optional: HTTP User Agent when connecting to upstreams. Default: none
   userAgent: "custom UA"
-
-# optional: resolve names recursively, starting at the DNS root servers, instead of forwarding queries to upstreams.groups
-recursion:
-  # optional: if true, the upstream groups are not used for any client, not even as a fallback. Default: false
-  enable: false
+  # optional: an upstream group that resolves names recursively, starting at the DNS root servers
+  recursion:
+    # optional: Default: false
+    enable: false
+    # optional: name of the group: client name, IP address, client subnet or "default", as in groups.
+    # Default: "default" if there are no other groups, otherwise "recursion"
+    name: laptop-recursive
+    # optional: cache for the name servers of each zone. It is synchronized through redis, if that is enabled
+    caching:
+      # optional: minimum time to cache, even if the TTL is smaller. Default: 0
+      minTTL: 5m
+      # optional: maximum time to cache. 0: use the TTL, negative value: no caching. Default: 24h
+      maxTTL: 24h
+      # optional: maximum number of cached zones (soft limit). Default: 10000
+      maxItemsCount: 10000
+      # optional: look up the name servers of frequently used zones again when they expire. Default: false
+      prefetch: true
+      # optional: time window to track how often a zone is used. Default: 2h
+      prefetchExpires: 2h
+      # optional: a zone is prefetched if it was used more often than this in the time window. Default: 5
+      prefetchThreshold: 5
+      # optional: maximum number of zones tracked for prefetching (soft limit). Default: 10000
+      prefetchMaxItemsCount: 10000
 
 # optional: Determines how blocky will create outgoing connections. This impacts both upstreams, and lists.
 # accepted: dual, v4, v6

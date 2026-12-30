@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -37,6 +38,15 @@ const (
 	jsonContentType    = "application/json"
 )
 
+// cacheControls flushes the caches of several resolvers
+type cacheControls []api.CacheControl
+
+func (c cacheControls) FlushCaches(ctx context.Context) {
+	for _, control := range c {
+		control.FlushCaches(ctx)
+	}
+}
+
 func (s *Server) createOpenAPIInterfaceImpl() (impl api.StrictServerInterface, err error) {
 	bControl, err := resolver.GetFromChainWithType[api.BlockingControl](s.queryResolver)
 	if err != nil {
@@ -48,9 +58,16 @@ func (s *Server) createOpenAPIInterfaceImpl() (impl api.StrictServerInterface, e
 		return nil, fmt.Errorf("no refresh API implementation found %w", err)
 	}
 
-	cacheControl, err := resolver.GetFromChainWithType[api.CacheControl](s.queryResolver)
-	if err != nil {
-		return nil, fmt.Errorf("no cache API implementation found %w", err)
+	var cacheControl cacheControls
+
+	resolver.ForEach(s.queryResolver, func(res resolver.Resolver) {
+		if c, ok := res.(api.CacheControl); ok {
+			cacheControl = append(cacheControl, c)
+		}
+	})
+
+	if len(cacheControl) == 0 {
+		return nil, errors.New("no cache API implementation found")
 	}
 
 	// Statistics are optional: if no provider is in the chain, degrade to a nil

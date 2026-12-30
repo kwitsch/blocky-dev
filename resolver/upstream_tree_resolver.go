@@ -24,15 +24,37 @@ type UpstreamTreeResolver struct {
 	branches map[string]Resolver
 }
 
-func NewUpstreamTreeResolver(ctx context.Context, cfg config.Upstreams, bootstrap *Bootstrap) (Resolver, error) {
-	if len(cfg.Groups[upstreamDefaultCfgName]) == 0 {
+// NewUpstreamTreeResolver returns the resolver of the upstream groups, one of which can resolve
+// recursively. recursionCache optionally wraps the cache of the latter (e.g., with Redis sync).
+func NewUpstreamTreeResolver(
+	ctx context.Context, cfg config.Upstreams, bootstrap *Bootstrap, recursionCache CacheDecorator,
+) (Resolver, error) {
+	// a single group serves all clients, whatever its name
+	recursiveDefault := cfg.Recursion.IsEnabled() &&
+		(len(cfg.Groups) == 0 || cfg.RecursionGroup() == upstreamDefaultCfgName)
+
+	if len(cfg.Groups[upstreamDefaultCfgName]) == 0 && !recursiveDefault {
 		return nil, fmt.Errorf("no external DNS resolvers configured as default upstream resolvers. "+
-			"Please configure at least one under '%s' configuration name", upstreamDefaultCfgName)
+			"Please configure at least one under '%s' configuration name, or enable upstreams.recursion with this name",
+			upstreamDefaultCfgName)
 	}
 
 	branches, err := createUpstreamBranches(ctx, cfg, bootstrap)
 	if err != nil {
 		return nil, err
+	}
+
+	if cfg.Recursion.IsEnabled() {
+		name := cfg.RecursionGroup()
+
+		recursive, err := NewRecursiveResolver(
+			ctx, cfg.Recursion, cfg.Timeout, bootstrap.cfg.connectIPVersion, recursionCache,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("group %s: %w", name, err)
+		}
+
+		branches[name] = recursive
 	}
 
 	if len(branches) == 1 {
@@ -89,6 +111,15 @@ func createUpstreamBranches(
 	}
 
 	return branches, nil
+}
+
+// FlushCaches flushes the caches of the upstream groups that have one
+func (r *UpstreamTreeResolver) FlushCaches(ctx context.Context) {
+	for _, branch := range r.branches {
+		if caching, ok := branch.(interface{ FlushCaches(ctx context.Context) }); ok {
+			caching.FlushCaches(ctx)
+		}
+	}
 }
 
 func (r *UpstreamTreeResolver) Name() string {

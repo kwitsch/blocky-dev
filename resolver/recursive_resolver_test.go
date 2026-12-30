@@ -445,6 +445,45 @@ var _ = Describe("RecursiveResolver", func() {
 			Expect(servers.asked).Should(ContainElement("9.51.100.4 www.six.com. A"))
 		})
 
+		It("are not looked up for AAAA while the IPv4 address works", func() {
+			sut.qTypes = config.IPVersionDual.QTypes()
+			aaaaQueries := 0
+			sut.exchange = func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error) {
+				if query.Question[0].Qtype == dns.TypeAAAA {
+					aaaaQueries++
+
+					return nil, context.DeadlineExceeded
+				}
+
+				return servers.exchange(ctx, query, server)
+			}
+
+			Expect(resolved("www.foreign.com.", dns.TypeA)).Should(BeDNSRecord("www.foreign.com.", A, "9.0.113.3"))
+			Expect(aaaaQueries).Should(BeZero())
+		})
+
+		It("are looked up for AAAA once the known IPv4 address is unreachable", func() {
+			const v6 = "2a00::3"
+
+			sut.qTypes = config.IPVersionDual.QTypes()
+			servers.handlers[simulatedCom] = serving("com.", records("six.com. 3600 IN NS ns.example.org."))
+			servers.handlers[v6] = serving("six.com.", records("www.six.com. 300 IN A 9.0.113.6"))
+
+			exampleOrg := serving("example.org.", records(
+				"ns.example.org. 300 IN A 9.51.100.4",
+				"ns.example.org. 300 IN AAAA "+v6,
+			))
+			servers.handlers[simulatedExampleOrg] = exampleOrg
+			servers.handlers["9.51.100.4"] = servers.handlers[v6]
+
+			resolved("www.six.com.", dns.TypeA)
+			delete(servers.handlers, "9.51.100.4")
+			servers.forget()
+
+			Expect(resolved("other.six.com.", dns.TypeA)).Should(HaveReturnCode(dns.RcodeNameError))
+			Expect(servers.asked).Should(ContainElement(v6 + " other.six.com. A"))
+		})
+
 		It("are skipped within their own zone", func() {
 			servers.handlers[simulatedCom] = serving("com.", records("noglue.com. 3600 IN NS ns.noglue.com."))
 
@@ -687,6 +726,15 @@ var _ = Describe("RecursiveResolver", func() {
 			// half of the timeout for each
 			Expect(asked).Should(BeNumerically("<=", 11))
 		})
+	})
+
+	It("returns an error if the recursion panics", func() {
+		sut.exchange = func(context.Context, *dns.Msg, net.IP) (*dns.Msg, error) {
+			panic("simulated panic")
+		}
+
+		_, err := resolve("www.example.com.", dns.TypeA)
+		Expect(err).Should(MatchError(ContainSubstring("panic occurred: simulated panic")))
 	})
 
 	Describe("lost replies", func() {

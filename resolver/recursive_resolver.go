@@ -62,6 +62,8 @@ type delegation struct {
 type nameServer struct {
 	name string   // canonical name
 	ips  []net.IP // empty: has to be looked up
+	// address types not looked up yet: they are only if no address in ips gives a usable reply
+	pending []dns.Type
 }
 
 // NewRecursiveResolver returns a new resolver instance. timeout limits one query to one server, and
@@ -165,7 +167,15 @@ func (r *RecursiveResolver) resolveShared(
 ) (replyResult, error) {
 	key := fmt.Sprintf("%s %d %t", dns.CanonicalName(name), qtype, do)
 
-	flight := r.flights.DoChan(key, func() (any, error) {
+	flight := r.flights.DoChan(key, func() (_ any, err error) {
+		// singleflight raises a panic of this function again in a goroutine where nothing can recover
+		// it, which would end the process
+		defer func() {
+			if val := recover(); val != nil {
+				err = fmt.Errorf("panic occurred: %v", val)
+			}
+		}()
+
 		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recursionTimeouts*r.timeout)
 		defer cancel()
 
@@ -262,11 +272,13 @@ func (r *RecursiveResolver) store(d *delegation) {
 	r.delegations.Put(d.zone, d, time.Until(d.expires))
 }
 
-// withAddresses returns a copy of d in which the server at index has ips, which expire at expires
-func (d *delegation) withAddresses(index int, ips []net.IP, expires time.Time) *delegation {
+// withAddresses returns a copy of d in which the server at index has ips, which expire at expires,
+// and the address types pending
+func (d *delegation) withAddresses(index int, ips []net.IP, pending []dns.Type, expires time.Time) *delegation {
 	updated := *d
 	updated.servers = slices.Clone(d.servers)
 	updated.servers[index].ips = ips
+	updated.servers[index].pending = pending
 
 	if expires.Before(updated.expires) {
 		updated.expires = expires
@@ -428,7 +440,7 @@ func (l *nameLookup) askTimedOut(ctx context.Context, zone string, err error) (r
 	return replyResult{}, err
 }
 
-// askZoneServers asks the servers of zone with known addresses, and then those whose address has to
+// askZoneServers asks the servers of zone with known addresses, and then those whose addresses have to
 // be looked up
 func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (replyResult, error) {
 	known := make([]net.IP, 0, len(zone.servers))
@@ -444,8 +456,13 @@ func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (repl
 	lookups := 0
 
 	for i, server := range zone.servers {
+		qTypes := server.pending
+		if len(server.ips) == 0 {
+			qTypes = l.run.resolver.qTypes
+		}
+
 		// the address of a server within the zone comes with the delegation, or cannot be resolved
-		if len(server.ips) > 0 || dns.IsSubDomain(zone.zone, server.name) {
+		if len(qTypes) == 0 || dns.IsSubDomain(zone.zone, server.name) {
 			continue
 		}
 
@@ -455,21 +472,7 @@ func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (repl
 
 		lookups++
 
-		ips, expires, lookupErr := l.addressesOf(ctx, server.name)
-		if isLimit(lookupErr) {
-			return replyResult{}, lookupErr
-		}
-
-		if lookupErr != nil {
-			err = lookupErr
-
-			continue
-		}
-
-		zone = zone.withAddresses(i, ips, expires)
-		l.run.resolver.store(zone)
-
-		result, err = l.askAddresses(ctx, zone.zone, ips)
+		result, zone, err = l.askLookedUp(ctx, zone, i, qTypes)
 		if err == nil || isLimit(err) {
 			return result, err
 		}
@@ -478,9 +481,48 @@ func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (repl
 	return replyResult{}, err
 }
 
-// addressesOf looks up the addresses of a name server, of all types: the server may be unreachable
-// with one address family
-func (l *nameLookup) addressesOf(ctx context.Context, server string) ([]net.IP, time.Time, error) {
+// askLookedUp looks up the addresses of qTypes of the server of zone at index, one type after the
+// other, and asks them. The next type is only looked up without a usable reply: the server may be
+// unreachable with one address family, and a lookup may cost as much as the overall deadline allows.
+// It returns zone with the addresses found.
+func (l *nameLookup) askLookedUp(
+	ctx context.Context, zone *delegation, index int, qTypes []dns.Type,
+) (replyResult, *delegation, error) {
+	server := zone.servers[index]
+	ips := server.ips
+
+	var err error
+
+	for i, qType := range qTypes {
+		found, expires, lookupErr := l.addressesOf(ctx, server.name, qType)
+		if isLimit(lookupErr) {
+			return replyResult{}, zone, lookupErr
+		}
+
+		if lookupErr != nil {
+			err = lookupErr
+
+			continue
+		}
+
+		// a new slice: that of a cached delegation is never modified
+		ips = slices.Concat(ips, found)
+		zone = zone.withAddresses(index, ips, qTypes[i+1:], expires)
+		l.run.resolver.store(zone)
+
+		result, askErr := l.askAddresses(ctx, zone.zone, found)
+		if askErr == nil || isLimit(askErr) {
+			return result, zone, askErr
+		}
+
+		err = askErr
+	}
+
+	return replyResult{}, zone, err
+}
+
+// addressesOf looks up the addresses of qType of a name server
+func (l *nameLookup) addressesOf(ctx context.Context, server string, qType dns.Type) ([]net.IP, time.Time, error) {
 	name := util.Obfuscate(server)
 
 	// a cycle can be answered from cached delegations alone, which the query budget does not limit
@@ -491,43 +533,17 @@ func (l *nameLookup) addressesOf(ctx context.Context, server string) ([]net.IP, 
 	l.run.lookingUp[server] = struct{}{}
 	defer delete(l.run.lookingUp, server)
 
-	var (
-		ips     []net.IP
-		expires time.Time
-	)
-
-	err := fmt.Errorf("no address of name server %s", name)
-
-	for _, qType := range l.run.resolver.qTypes {
-		result, lookupErr := l.run.lookup(ctx, server, uint16(qType), l.do, l.depth+1)
-		if isLimit(lookupErr) {
-			return nil, time.Time{}, lookupErr
-		}
-
-		if lookupErr != nil {
-			err = lookupErr
-
-			continue
-		}
-
-		found, ttl := addressRecords(result.answer, server)
-		if len(found) == 0 {
-			continue
-		}
-
-		foundExpires := time.Now().Add(time.Duration(ttl) * time.Second)
-		if len(ips) == 0 || foundExpires.Before(expires) {
-			expires = foundExpires
-		}
-
-		ips = append(ips, found...)
-	}
-
-	if len(ips) == 0 {
+	result, err := l.run.lookup(ctx, server, uint16(qType), l.do, l.depth+1)
+	if err != nil {
 		return nil, time.Time{}, err
 	}
 
-	return ips, expires, nil
+	ips, ttl := addressRecords(result.answer, server)
+	if len(ips) == 0 {
+		return nil, time.Time{}, fmt.Errorf("no address of name server %s", name)
+	}
+
+	return ips, time.Now().Add(time.Duration(ttl) * time.Second), nil
 }
 
 // askAddresses returns the first usable reply of the servers of zone at ips

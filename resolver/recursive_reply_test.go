@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -98,6 +99,22 @@ var _ = Describe("classifyReply", func() {
 
 			Expect(result.referral.servers[2].name).Should(Equal("ns.example.org."))
 			Expect(result.referral.servers[2].ips).Should(BeEmpty())
+		})
+
+		It("keeps a limited number of name servers and addresses", func() {
+			reply.Ns, reply.Extra = nil, nil
+
+			for i := range maxNameServers + 1 {
+				reply.Ns = append(reply.Ns, records(fmt.Sprintf("example.com. 3600 IN NS ns%d.example.com.", i))...)
+			}
+
+			for i := range maxAddressesPerOwner + 1 {
+				reply.Extra = append(reply.Extra, records(fmt.Sprintf("ns0.example.com. 600 IN A 192.0.2.%d", i+1))...)
+			}
+
+			servers := classified().referral.servers
+			Expect(servers).Should(HaveLen(maxNameServers))
+			Expect(servers[0].ips).Should(HaveLen(maxAddressesPerOwner))
 		})
 
 		It("lives as long as its shortest TTL", func() {

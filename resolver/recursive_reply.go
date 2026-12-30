@@ -9,6 +9,13 @@ import (
 	"github.com/miekg/dns"
 )
 
+// Limits of what is kept of a delegation. A foreign zone chooses how large its referrals are, and
+// they are cached.
+const (
+	maxNameServers       = 20 // of one zone
+	maxAddressesPerOwner = 8  // of one name server
+)
+
 // replyKind says what a reply of an authoritative server means for the lookup of a name
 type replyKind int
 
@@ -128,7 +135,19 @@ func newDelegation(reply *dns.Msg, cut, zone string) *delegation {
 	result := &delegation{zone: cut}
 	ttl := uint32(maxDelegationTTL / time.Second)
 
+	// indexed once: scanning the whole section for every name server would take quadratic time
+	glue := make(map[string][]dns.RR)
+
+	for _, rr := range reply.Extra {
+		owner := dns.CanonicalName(rr.Header().Name)
+		glue[owner] = append(glue[owner], rr)
+	}
+
 	for _, ns := range util.ExtractRecordsFromSlice[*dns.NS](reply.Ns) {
+		if len(result.servers) == maxNameServers {
+			break
+		}
+
 		if ns.Hdr.Class != dns.ClassINET || dns.CanonicalName(ns.Hdr.Name) != cut {
 			continue
 		}
@@ -137,7 +156,7 @@ func newDelegation(reply *dns.Msg, cut, zone string) *delegation {
 		server := nameServer{name: dns.CanonicalName(ns.Ns)}
 
 		if dns.IsSubDomain(zone, server.name) {
-			ips, glueTTL := addressRecords(reply.Extra, server.name)
+			ips, glueTTL := addressRecords(glue[server.name], server.name)
 			server.ips = ips
 			ttl = min(ttl, glueTTL)
 		}
@@ -151,11 +170,15 @@ func newDelegation(reply *dns.Msg, cut, zone string) *delegation {
 }
 
 // addressRecords returns the addresses of owner (a canonical name) in rrs, and for how many
-// seconds they may be used: maxDelegationTTL at most
+// seconds they may be used: maxDelegationTTL at most. It returns maxAddressesPerOwner at most.
 func addressRecords(rrs []dns.RR, owner string) (ips []net.IP, ttl uint32) {
 	ttl = uint32(maxDelegationTTL / time.Second)
 
 	for _, rr := range rrs {
+		if len(ips) == maxAddressesPerOwner {
+			break
+		}
+
 		header := rr.Header()
 		if header.Class != dns.ClassINET || dns.CanonicalName(header.Name) != owner {
 			continue

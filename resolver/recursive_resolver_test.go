@@ -21,10 +21,10 @@ import (
 
 const (
 	simulatedRoot       = "198.41.0.4"
-	simulatedCom        = "192.0.2.1"
-	simulatedOrg        = "192.0.2.2"
-	simulatedExampleCom = "198.51.100.1"
-	simulatedExampleOrg = "198.51.100.2"
+	simulatedCom        = "9.0.2.1"
+	simulatedOrg        = "9.0.2.2"
+	simulatedExampleCom = "9.51.100.1"
+	simulatedExampleOrg = "9.51.100.2"
 )
 
 // simulatedServers stands for the authoritative servers of the Internet: a handler for each
@@ -161,14 +161,14 @@ var _ = Describe("RecursiveResolver", func() {
 				"ns.example.org. 3600 IN A "+simulatedExampleOrg,
 			)),
 			simulatedExampleCom: serving("example.com.", records(
-				"www.example.com. 300 IN A 203.0.113.1",
+				"www.example.com. 300 IN A 9.0.113.1",
 				"near.example.com. 300 IN CNAME www.example.com.",
 				"away.example.com. 300 IN CNAME www.example.org.",
 				"loop1.example.com. 300 IN CNAME loop2.example.com.",
 				"loop2.example.com. 300 IN CNAME loop1.example.com.",
 			)),
 			simulatedExampleOrg: serving("example.org.", records(
-				"www.example.org. 300 IN A 203.0.113.2",
+				"www.example.org. 300 IN A 9.0.113.2",
 				"ns.example.org. 300 IN A "+simulatedExampleOrg,
 			)),
 		}}
@@ -235,7 +235,7 @@ var _ = Describe("RecursiveResolver", func() {
 			response := resolved("www.example.com.", dns.TypeA)
 
 			Expect(response).Should(SatisfyAll(
-				BeDNSRecord("www.example.com.", A, "203.0.113.1"),
+				BeDNSRecord("www.example.com.", A, "9.0.113.1"),
 				HaveResponseType(model.ResponseTypeRESOLVED),
 				HaveReason("RESOLVED (recursive)"),
 				HaveReturnCode(dns.RcodeSuccess),
@@ -253,7 +253,7 @@ var _ = Describe("RecursiveResolver", func() {
 			request := newRequest("www.example.com.", dns.Type(dns.TypeA))
 			request.Req.SetEdns0(4096, false)
 			request.Req.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_SUBNET{
-				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("203.0.113.0").To4(),
+				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, Address: net.ParseIP("9.0.113.0").To4(),
 			}}
 
 			_, err := sut.Resolve(ctx, request)
@@ -334,7 +334,7 @@ var _ = Describe("RecursiveResolver", func() {
 
 			Expect(response.Res.Answer).Should(Equal(records(
 				"near.example.com. 300 IN CNAME www.example.com.",
-				"www.example.com. 300 IN A 203.0.113.1",
+				"www.example.com. 300 IN A 9.0.113.1",
 			)))
 		})
 
@@ -343,7 +343,7 @@ var _ = Describe("RecursiveResolver", func() {
 
 			Expect(response.Res.Answer).Should(Equal(records(
 				"away.example.com. 300 IN CNAME www.example.org.",
-				"www.example.org. 300 IN A 203.0.113.2",
+				"www.example.org. 300 IN A 9.0.113.2",
 			)))
 		})
 
@@ -363,7 +363,7 @@ var _ = Describe("RecursiveResolver", func() {
 			Expect(resolved("www.old.example.com.", dns.TypeA).Res.Answer).Should(Equal(records(
 				"old.example.com. 300 IN DNAME example.org.",
 				"www.old.example.com. 0 IN CNAME www.example.org.",
-				"www.example.org. 300 IN A 203.0.113.2",
+				"www.example.org. 300 IN A 9.0.113.2",
 			)))
 		})
 
@@ -388,11 +388,11 @@ var _ = Describe("RecursiveResolver", func() {
 			servers.handlers[simulatedCom] = serving("com.", records(
 				"foreign.com. 3600 IN NS ns.example.org.",
 				// glue outside the zone of the server that sends it
-				"ns.example.org. 3600 IN A 203.0.113.66",
+				"ns.example.org. 3600 IN A 9.0.113.66",
 			))
 
 			exampleOrg := servers.handlers[simulatedExampleOrg]
-			foreign := serving("foreign.com.", records("www.foreign.com. 300 IN A 203.0.113.3"))
+			foreign := serving("foreign.com.", records("www.foreign.com. 300 IN A 9.0.113.3"))
 
 			servers.handlers[simulatedExampleOrg] = func(query *dns.Msg) *dns.Msg {
 				if dns.IsSubDomain("foreign.com.", query.Question[0].Name) {
@@ -404,7 +404,7 @@ var _ = Describe("RecursiveResolver", func() {
 		})
 
 		It("are looked up, and glue outside the zone is ignored", func() {
-			Expect(resolved("www.foreign.com.", dns.TypeA)).Should(BeDNSRecord("www.foreign.com.", A, "203.0.113.3"))
+			Expect(resolved("www.foreign.com.", dns.TypeA)).Should(BeDNSRecord("www.foreign.com.", A, "9.0.113.3"))
 			Expect(servers.asked).Should(Equal([]string{
 				simulatedRoot + " www.foreign.com. A",
 				simulatedCom + " www.foreign.com. A",
@@ -433,7 +433,7 @@ var _ = Describe("RecursiveResolver", func() {
 	})
 
 	Describe("servers that give no usable reply", func() {
-		const second = "2001:db8::2"
+		const second = "2a00::2"
 
 		var usual func(*dns.Msg) *dns.Msg
 
@@ -444,20 +444,20 @@ var _ = Describe("RecursiveResolver", func() {
 				"two.com. 3600 IN NS ns1.two.com.",
 				"two.com. 3600 IN NS ns2.two.com.",
 				"ns1.two.com. 3600 IN AAAA "+second,
-				"ns2.two.com. 3600 IN A 198.51.100.11",
+				"ns2.two.com. 3600 IN A 9.51.100.11",
 			))
 
-			usual = serving("two.com.", records("www.two.com. 300 IN A 203.0.113.4"))
+			usual = serving("two.com.", records("www.two.com. 300 IN A 9.0.113.4"))
 			servers.handlers[second] = usual
 		})
 
 		DescribeTable("are followed by the next one",
 			func(change func(reply *dns.Msg) *dns.Msg) {
-				servers.handlers["198.51.100.11"] = func(query *dns.Msg) *dns.Msg { return change(usual(query)) }
+				servers.handlers["9.51.100.11"] = func(query *dns.Msg) *dns.Msg { return change(usual(query)) }
 
-				Expect(resolved("www.two.com.", dns.TypeA).Res.Answer).Should(Equal(records("www.two.com. 300 IN A 203.0.113.4")))
+				Expect(resolved("www.two.com.", dns.TypeA).Res.Answer).Should(Equal(records("www.two.com. 300 IN A 9.0.113.4")))
 				Expect(servers.asked[2:]).Should(Equal([]string{
-					"198.51.100.11 www.two.com. A", second + " www.two.com. A",
+					"9.51.100.11 www.two.com. A", second + " www.two.com. A",
 				}))
 			},
 			Entry("no reply", func(*dns.Msg) *dns.Msg { return nil }),
@@ -523,9 +523,9 @@ var _ = Describe("RecursiveResolver", func() {
 		usual := servers.handlers[simulatedExampleCom]
 		servers.handlers[simulatedExampleCom] = func(query *dns.Msg) *dns.Msg {
 			reply := usual(query)
-			reply.Answer = append(reply.Answer, records("www.example.org. 300 IN A 203.0.113.66")...)
+			reply.Answer = append(reply.Answer, records("www.example.org. 300 IN A 9.0.113.66")...)
 			reply.Ns = append(reply.Ns, records("org. 300 IN NS ns.example.com.")...)
-			reply.Extra = append(reply.Extra, records("ns.org. 300 IN A 203.0.113.66")...)
+			reply.Extra = append(reply.Extra, records("ns.org. 300 IN A 9.0.113.66")...)
 
 			return reply
 		}
@@ -533,7 +533,7 @@ var _ = Describe("RecursiveResolver", func() {
 		response := resolved("away.example.com.", dns.TypeA)
 		Expect(response.Res.Answer).Should(Equal(records(
 			"away.example.com. 300 IN CNAME www.example.org.",
-			"www.example.org. 300 IN A 203.0.113.2",
+			"www.example.org. 300 IN A 9.0.113.2",
 		)))
 		Expect(response.Res.Ns).Should(BeEmpty())
 		Expect(response.Res.Extra).Should(BeEmpty())
@@ -558,15 +558,26 @@ var _ = Describe("RecursiveResolver", func() {
 		Entry("multicast", "A 224.0.0.251"),
 		Entry("IPv6 loopback", "AAAA ::1"),
 		Entry("IPv6 unique local", "AAAA fd00::1"),
+		Entry("shared address space", "A 100.64.0.1"),
+		Entry("benchmarking", "A 198.19.0.1"),
+		Entry("IETF protocol assignments", "A 192.0.0.8"),
+		Entry("reserved", "A 240.0.0.1"),
+		Entry("NAT64 of a private address", "AAAA 64:ff9b::c0a8:b201"),
+		Entry("local-use NAT64", "AAAA 64:ff9b:1::1"),
+		Entry("6to4", "AAAA 2002:c0a8:b201::1"),
 	)
 
 	Describe("limits", func() {
 		It("ends after 64 queries", func() {
-			zone := make([]string, 0, 101)
-			zone = append(zone, "many.com. 3600 IN NS ns.many.com.")
+			var zone []string
 
-			for i := range 100 {
-				zone = append(zone, fmt.Sprintf("ns.many.com. 3600 IN A 203.0.113.%d", i+1))
+			// 10 name servers with 8 addresses each
+			for i := range 80 {
+				if i%maxAddressesPerOwner == 0 {
+					zone = append(zone, fmt.Sprintf("many.com. 3600 IN NS ns%d.many.com.", i/maxAddressesPerOwner))
+				}
+
+				zone = append(zone, fmt.Sprintf("ns%d.many.com. 3600 IN A 9.0.113.%d", i/maxAddressesPerOwner, i+1))
 			}
 
 			servers.handlers[simulatedCom] = serving("com.", records(zone...))
@@ -606,7 +617,7 @@ var _ = Describe("RecursiveResolver", func() {
 			sut.root = &delegation{zone: ".", servers: []nameServer{{name: "a.root-servers.net."}}}
 
 			for i := range 50 {
-				sut.root.servers[0].ips = append(sut.root.servers[0].ips, net.ParseIP(fmt.Sprintf("203.0.113.%d", i+1)))
+				sut.root.servers[0].ips = append(sut.root.servers[0].ips, net.ParseIP(fmt.Sprintf("9.0.113.%d", i+1)))
 			}
 
 			asked := 0
@@ -656,7 +667,7 @@ var _ = Describe("RecursiveResolver", func() {
 				"wild.example.com. 300 IN RRSIG CNAME 13 2" + sigTail,
 			}
 			target = []string{
-				"target.example.com. 300 IN A 203.0.113.5",
+				"target.example.com. 300 IN A 9.0.113.5",
 				"target.example.com. 300 IN RRSIG A 13 3" + sigTail,
 			}
 			proof = []string{
@@ -745,7 +756,7 @@ var _ = Describe("RecursiveResolver", func() {
 			))
 			servers.handlers[simulatedExampleCom] = serving("example.com.", slices.Concat(
 				signedByExample(exampleKey),
-				signedByExample(records("www.example.com. 300 IN A 203.0.113.1")[0]),
+				signedByExample(records("www.example.com. 300 IN A 9.0.113.1")[0]),
 			))
 
 			cfg, err := config.WithDefaults[config.DNSSEC]()
@@ -760,7 +771,7 @@ var _ = Describe("RecursiveResolver", func() {
 
 			response, err := validating.Resolve(ctx, newRequest("www.example.com.", dns.Type(dns.TypeA)))
 			Expect(err).Should(Succeed())
-			Expect(response).Should(BeDNSRecord("www.example.com.", A, "203.0.113.1"))
+			Expect(response).Should(BeDNSRecord("www.example.com.", A, "9.0.113.1"))
 			Expect(response.Res.AuthenticatedData).Should(BeTrue())
 
 			Expect(servers.asked).Should(ContainElements(

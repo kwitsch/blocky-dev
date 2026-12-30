@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -73,9 +74,10 @@ func NewRecursiveResolver(
 		return nil, err
 	}
 
+	// without a Timeout, dns.Client ends every read after 2s, even if the context allows more
 	client := &dnsUpstreamClient{
-		tcpClient: &dns.Client{Net: transportTCP},
-		udpClient: &dns.Client{Net: transportUDP},
+		tcpClient: &dns.Client{Net: transportTCP, Timeout: timeout.ToDuration()},
+		udpClient: &dns.Client{Net: transportUDP, Timeout: timeout.ToDuration()},
 	}
 
 	return &RecursiveResolver{
@@ -511,8 +513,60 @@ func inAskingOrder(ips []net.IP) []net.IP {
 	return ordered
 }
 
+// nat64Prefix returns the well-known prefix of addresses that a NAT64 gateway translates to the IPv4
+// address in their last 4 bytes (RFC 6052)
+func nat64Prefix() netip.Prefix {
+	return netip.MustParsePrefix("64:ff9b::/96")
+}
+
+// specialPurposePrefixes returns the ranges of the IANA special-purpose address registries that are
+// global unicast and not covered by isBlockedIP, and the deprecated IPv6 forms of local or embedded
+// IPv4 addresses
+func specialPurposePrefixes() []netip.Prefix {
+	return []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),       // this network
+		netip.MustParsePrefix("100.64.0.0/10"),   // shared address space (CGNAT)
+		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+		netip.MustParsePrefix("192.0.2.0/24"),    // documentation
+		netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relay anycast
+		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+		netip.MustParsePrefix("198.51.100.0/24"), // documentation
+		netip.MustParsePrefix("203.0.113.0/24"),  // documentation
+		netip.MustParsePrefix("240.0.0.0/4"),     // reserved
+		netip.MustParsePrefix("::/96"),           // IPv4-compatible
+		netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
+		netip.MustParsePrefix("100::/64"),        // discard-only
+		netip.MustParsePrefix("100:0:0:1::/64"),  // dummy prefix
+		netip.MustParsePrefix("2001::/23"),       // IETF protocol assignments
+		netip.MustParsePrefix("2001:db8::/32"),   // documentation
+		netip.MustParsePrefix("2002::/16"),       // 6to4
+		netip.MustParsePrefix("3fff::/20"),       // documentation
+		netip.MustParsePrefix("5f00::/16"),       // segment routing
+		netip.MustParsePrefix("fec0::/10"),       // site-local
+	}
+}
+
 // isPublicIP reports whether a name server may be asked at ip. Without this check a foreign zone
 // could make blocky send queries to itself or to hosts in the LAN.
 func isPublicIP(ip net.IP) bool {
-	return ip.IsGlobalUnicast() && !isBlockedIP(ip)
+	if !ip.IsGlobalUnicast() || isBlockedIP(ip) {
+		return false
+	}
+
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+
+	addr = addr.Unmap()
+
+	if nat64Prefix().Contains(addr) {
+		bytes := addr.As16()
+
+		return isPublicIP(net.IP(bytes[12:]))
+	}
+
+	return !slices.ContainsFunc(specialPurposePrefixes(), func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr)
+	})
 }

@@ -67,17 +67,22 @@ clean: ## cleans output directory
 serve_docs: check-docker ## serves online docs using Docker
 	docker run --rm -p 8000:8000 -v $(PWD):/docs squidfunk/mkdocs-material:latest
 
+# The dnsroot directive is skipped: it downloads the root hints file of InterNIC, so a build would need
+# the network, and generate-check would fail on the day of an InterNIC update. Refresh the root servers
+# deliberately with `go generate ./resolver/rootservers`.
+GO_GENERATE:=go generate -skip 'go tool dnsroot' ./...
+
 generate: check-go ## Go generate
 ifdef GO_SKIP_GENERATE
 	$(info skipping go generate)
 else
 	go tool mockery
-	go generate ./...
+	$(GO_GENERATE)
 endif
 
 generate-check: check-go ## Verify generated files (mocks, enums, config schema) are up to date
 	go tool mockery
-	go generate ./...
+	$(GO_GENERATE)
 	@git diff --exit-code || { echo "generated files are out of date; run 'make generate' and commit the result"; exit 1; }
 
 build: check-go generate ## Build binary

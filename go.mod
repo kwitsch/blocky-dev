@@ -22,6 +22,7 @@ require (
 	github.com/jackc/pgx/v5 v5.14.0
 	github.com/jedib0t/go-pretty/v6 v6.10.0
 	github.com/jedisct1/go-dnsstamps v0.0.0-20260518121737-6579dc73e4a2
+	github.com/kwitsch/dnsroot v0.0.0-20261230154833-f72af3eb0ad9
 	github.com/mattn/go-colorable v0.1.16
 	github.com/miekg/dns v1.1.74
 	github.com/moby/moby/api v1.57.1
@@ -193,6 +194,7 @@ require (
 
 tool (
 	github.com/abice/go-enum
+	github.com/kwitsch/dnsroot
 	github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
 	github.com/onsi/ginkgo/v2/ginkgo
 	github.com/vektra/mockery/v3

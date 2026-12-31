@@ -11,11 +11,13 @@ import (
 	"slices"
 	"time"
 
+	"github.com/0xERR0R/blocky/cache"
 	"github.com/0xERR0R/blocky/config"
 	"github.com/0xERR0R/blocky/log"
 	"github.com/0xERR0R/blocky/model"
 	"github.com/0xERR0R/blocky/resolver/rootservers"
 	"github.com/0xERR0R/blocky/util"
+	expirationcache "github.com/0xERR0R/expiration-cache"
 	rootmodel "github.com/kwitsch/dnsroot/pkg/model"
 	"github.com/miekg/dns"
 	"golang.org/x/sync/singleflight"
@@ -32,7 +34,15 @@ const (
 	maxGluelessLookups  = 3  // name servers without address looked up per delegation
 	maxStaleTimeouts    = 2  // silent servers of a cached delegation, before the parent zone is asked
 	recursionTimeouts   = 5  // overall deadline, as a multiple of upstreams.timeout
+
+	maxRecursions = 1000 // concurrent recursions; each has one open query at a time
+
+	// recursionFailureTTL is how long a failed resolution is not tried again: at least 1 second and
+	// at most 5 minutes (RFC 9520 §3.2)
+	recursionFailureTTL = 5 * time.Second
 )
+
+var errTooManyRecursions = fmt.Errorf("limit reached: %d concurrent recursions", maxRecursions)
 
 // RecursiveResolver resolves names itself: it asks the authoritative servers, starting at the DNS
 // root servers. It is an upstream group, or the last resolver of the chain if there is no other group.
@@ -45,6 +55,8 @@ type RecursiveResolver struct {
 	timeout     time.Duration      // for one query to one server
 	delegations *delegationCache   // nil: no caching
 	flights     singleflight.Group // one recursion for identical concurrent questions
+	slots       chan struct{}      // holds an element for each running recursion
+	failures    *expirationcache.ExpirationLRUCache[error]
 	// exchange sends query to port 53 of server; a field so that tests can simulate the servers
 	exchange func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error)
 }
@@ -91,6 +103,10 @@ func NewRecursiveResolver(
 		root:    root,
 		qTypes:  qTypes,
 		timeout: timeout.ToDuration(),
+		slots:   make(chan struct{}, maxRecursions),
+		failures: expirationcache.NewCache[error](ctx, expirationcache.Options{
+			Shards: cache.ShardCount(),
+		}),
 		exchange: func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error) {
 			reply, _, err := client.callExternal(ctx, query, client.fmtURL(server, defaultDNSPort, ""))
 
@@ -99,7 +115,18 @@ func NewRecursiveResolver(
 	}
 
 	if cfg.Caching.IsEnabled() {
-		r.delegations, err = newDelegationCache(ctx, &cfg.Caching, r.reloadDelegation, decorator)
+		// the decorator can take long to load entries, and the cache already reloads expired ones then:
+		// a reload has to wait until r is complete
+		complete := make(chan struct{})
+		defer close(complete)
+
+		reload := func(ctx context.Context, zone string) *delegation {
+			<-complete
+
+			return r.reloadDelegation(ctx, zone)
+		}
+
+		r.delegations, err = newDelegationCache(ctx, &cfg.Caching, reload, decorator)
 		if err != nil {
 			return nil, err
 		}
@@ -169,11 +196,16 @@ func (r *RecursiveResolver) Resolve(ctx context.Context, request *model.Request)
 // resolveShared resolves the question, with one recursion for identical concurrent questions: many
 // open queries for one question would make a forged reply more likely to match (RFC 5452 §5). The
 // recursion does not end with the context of a caller, only at its overall deadline. The result is
-// shared and must not be modified.
+// shared and must not be modified. A failure is kept for a short time, so that clients which repeat
+// their query do not cause a full recursion each time (RFC 9520).
 func (r *RecursiveResolver) resolveShared(
 	ctx context.Context, name string, qtype uint16, do bool,
 ) (replyResult, error) {
 	key := fmt.Sprintf("%s %d %t", dns.CanonicalName(name), qtype, do)
+
+	if failure, ttl := r.failures.Get(key); failure != nil && ttl > 0 {
+		return replyResult{}, *failure
+	}
 
 	flight := r.flights.DoChan(key, func() (_ any, err error) {
 		// singleflight raises a panic of this function again in a goroutine where nothing can recover
@@ -184,10 +216,23 @@ func (r *RecursiveResolver) resolveShared(
 			}
 		}()
 
+		select {
+		case r.slots <- struct{}{}:
+			defer func() { <-r.slots }()
+		default:
+			// not kept as a failure: it says nothing about the question
+			return nil, errTooManyRecursions
+		}
+
 		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recursionTimeouts*r.timeout)
 		defer cancel()
 
-		return r.newRecursion().resolve(sharedCtx, name, qtype, do)
+		result, err := r.newRecursion().resolve(sharedCtx, name, qtype, do)
+		if err != nil {
+			r.failures.Put(key, &err, recursionFailureTTL)
+		}
+
+		return result, err
 	})
 
 	select {
@@ -298,12 +343,13 @@ func (r *RecursiveResolver) reloadDelegation(ctx context.Context, zone string) (
 	return reloaded
 }
 
-// FlushCaches forgets the name servers of all zones
+// FlushCaches forgets the name servers of all zones, and the failed resolutions
 func (r *RecursiveResolver) FlushCaches(ctx context.Context) {
 	_, logger := r.log(ctx)
 
 	logger.Debug("flush caches")
 	r.delegations.clear()
+	r.failures.Clear()
 }
 
 // withAddresses returns a copy of d in which the server at index has ips, which expire at expires,
@@ -463,16 +509,27 @@ type nameLookup struct {
 }
 
 // descend asks the servers of zone, and follows their referrals until a server answers, or refers to
-// the zone until
+// the zone until. A cached delegation without a usable reply is only forgotten once a zone above it
+// replies: if none does, the network is down, and the delegation is still good afterwards.
 func (l *nameLookup) descend(ctx context.Context, zone *delegation, until string) (replyResult, error) {
+	var silent []string // cached zones without a usable reply
+
 	for {
 		result, err := l.askZone(ctx, zone)
+		if err == nil {
+			for _, name := range silent {
+				l.run.resolver.delegations.remove(name)
+			}
+
+			silent = nil
+		}
 
 		switch {
 		case err != nil && (isLimit(err) || !l.run.mayBeStale(zone)):
 			return replyResult{}, err
 		case err != nil:
 			// the zone may have got other servers since its delegation was cached: its parent zone knows
+			silent = append(silent, zone.zone)
 			zone = l.run.resolver.closestDelegation(parentName(zone.zone), dns.TypeNS)
 		case result.kind != replyReferral || result.referral.zone == until:
 			return result, nil
@@ -490,9 +547,10 @@ func (r *recursion) mayBeStale(zone *delegation) bool {
 	return !learned && zone.zone != rootZone
 }
 
-// askZone returns the first usable reply of the servers of zone. Without one it forgets the delegation.
-// A delegation that may be stale gets no second try, and few silent servers end it: the time is
-// needed to ask the parent zone, and then the servers that it names.
+// askZone returns the first usable reply of the servers of zone. Without one it forgets the delegation,
+// unless that may be stale and descend goes on with the parent zone. Such a delegation gets no second
+// try, and few silent servers end it: the time is needed to ask the parent zone, and then the servers
+// that it names.
 func (l *nameLookup) askZone(ctx context.Context, zone *delegation) (replyResult, error) {
 	l.asked = make(map[string]struct{})
 	l.timedOut = nil
@@ -504,7 +562,10 @@ func (l *nameLookup) askZone(ctx context.Context, zone *delegation) (replyResult
 	}
 
 	if err != nil {
-		l.run.resolver.delegations.remove(zone.zone)
+		// a stale delegation whose lookups use up a limit would do so each time
+		if isLimit(err) || !l.mayBeStale {
+			l.run.resolver.delegations.remove(zone.zone)
+		}
 
 		return replyResult{}, fmt.Errorf("no usable reply for zone %s: %w", util.Obfuscate(zone.zone), err)
 	}
@@ -547,7 +608,9 @@ func (l *nameLookup) askZoneServers(ctx context.Context, zone *delegation) (repl
 
 	lookups := 0
 
-	for i, server := range zone.servers {
+	for _, i := range inLookupOrder(zone.servers) {
+		server := zone.servers[i]
+
 		qTypes := server.pending
 		if len(server.ips) == 0 {
 			qTypes = l.run.resolver.qTypes
@@ -620,11 +683,19 @@ func (l *nameLookup) withAnyAddress(ctx context.Context, d *delegation) *delegat
 	}
 
 	qTypes := l.run.resolver.qTypes
+	lookups := 0
 
-	for i, server := range d.servers[:min(len(d.servers), maxGluelessLookups)] {
+	for _, i := range inLookupOrder(d.servers) {
+		server := d.servers[i]
 		if dns.IsSubDomain(d.zone, server.name) {
 			continue
 		}
+
+		if lookups == maxGluelessLookups {
+			break
+		}
+
+		lookups++
 
 		if ips, expires, err := l.addressesOf(ctx, server.name, qTypes[0]); err == nil {
 			return d.withAddresses(i, ips, qTypes[1:], expires)
@@ -748,6 +819,26 @@ func inAskingOrder(ips []net.IP) []net.IP {
 	slices.SortStableFunc(ordered, func(a, b net.IP) int { return cmp.Compare(family(a), family(b)) })
 
 	return ordered
+}
+
+// inLookupOrder returns the indexes of servers in the order in which their addresses are looked up:
+// random, but first one server of each domain. Only a few are looked up, and those of one domain
+// often fail together, as they belong to one DNS provider.
+func inLookupOrder(servers []nameServer) []int {
+	//nolint:gosec // pseudo-randomness is good enough
+	order := rand.Perm(len(servers))
+	rank := make([]int, len(servers)) // how many servers of the same domain come before
+	seen := make(map[string]int, len(servers))
+
+	for _, i := range order {
+		domain := parentName(servers[i].name)
+		rank[i] = seen[domain]
+		seen[domain]++
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(rank[a], rank[b]) })
+
+	return order
 }
 
 // nat64Prefix returns the well-known prefix of addresses that a NAT64 gateway translates to the IPv4

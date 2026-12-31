@@ -480,6 +480,8 @@ If the cached name servers of a zone do not reply, blocky asks the parent zone f
   other server of the zone replies, it is asked once more with the full time. A whole resolution takes at most 5 times
   `upstreams.timeout`. Identical questions that arrive at the same time share one resolution.
   `upstreams.init` has no effect on recursion: blocky asks no server at startup.
+- A resolution that failed is not tried again for 5 seconds. Flushing the caches ends that time early.
+- At most 1000 resolutions run at the same time. Further queries fail at once until one of them ends.
 - `connectIPVersion` selects the address families of the servers. With `dual`, IPv4 addresses are asked first.
 - Outgoing connections to UDP and TCP port 53 of any host must be possible. Recursion does not work in a network that
   blocks or redirects port 53.

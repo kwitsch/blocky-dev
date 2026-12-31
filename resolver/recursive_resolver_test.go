@@ -487,6 +487,35 @@ var _ = Describe("RecursiveResolver", func() {
 			Expect(servers.asked).Should(ContainElement(v6 + " other.six.com. A"))
 		})
 
+		It("are looked up in the domain of each DNS provider", func() {
+			// more servers of a dead provider than are looked up, always in the same order
+			zone := make([]string, 0, 9)
+			for i := range 8 {
+				zone = append(zone, fmt.Sprintf("multi.com. 3600 IN NS ns%d.dead.org.", i))
+			}
+
+			servers.handlers[simulatedCom] = serving("com.", records(append(zone, "multi.com. 3600 IN NS ns.example.org.")...))
+
+			exampleOrg := servers.handlers[simulatedExampleOrg]
+			multi := serving("multi.com.", records("www.multi.com. 300 IN A 9.0.113.9"))
+			servers.handlers[simulatedExampleOrg] = func(query *dns.Msg) *dns.Msg {
+				if dns.IsSubDomain("multi.com.", query.Question[0].Name) {
+					return multi(query)
+				}
+
+				return exampleOrg(query)
+			}
+
+			for range 20 {
+				Expect(resolved("www.multi.com.", dns.TypeA)).Should(BeDNSRecord("www.multi.com.", A, "9.0.113.9"))
+
+				reloaded := sut.reloadDelegation(ctx, "multi.com.")
+				Expect(reloaded).ShouldNot(BeNil())
+				Expect(reloaded.servers[8].ips).Should(HaveLen(1))
+				sut.FlushCaches(ctx)
+			}
+		})
+
 		It("are skipped within their own zone", func() {
 			servers.handlers[simulatedCom] = serving("com.", records("noglue.com. 3600 IN NS ns.noglue.com."))
 
@@ -580,9 +609,10 @@ var _ = Describe("RecursiveResolver", func() {
 			servers.forget()
 			servers.handlers[simulatedExampleOrg] = handler
 
-			resolved("www.example.org.", dns.TypeA)
+			// another name: the failure of the first one is kept
+			resolved("ns.example.org.", dns.TypeA)
 			Expect(servers.asked).Should(Equal([]string{
-				simulatedOrg + " www.example.org. A", simulatedExampleOrg + " www.example.org. A",
+				simulatedOrg + " ns.example.org. A", simulatedExampleOrg + " ns.example.org. A",
 			}))
 		})
 	})
@@ -606,6 +636,65 @@ var _ = Describe("RecursiveResolver", func() {
 			simulatedOrg + " www.example.org. A",
 			moved + " www.example.org. A",
 		}))
+	})
+
+	It("keeps the cached zones while the network is down", func() {
+		resolved("www.example.org.", dns.TypeA)
+
+		working := servers.handlers
+		servers.handlers = nil
+
+		_, err := resolve("other.example.org.", dns.TypeA)
+		Expect(err).Should(HaveOccurred())
+
+		servers.handlers = working
+		servers.forget()
+
+		resolved("www.example.org.", dns.TypeA)
+		Expect(servers.asked).Should(Equal([]string{simulatedExampleOrg + " www.example.org. A"}))
+	})
+
+	It("forgets a cached zone that the parent zone does not know any more", func() {
+		resolved("www.example.org.", dns.TypeA)
+		delete(servers.handlers, simulatedExampleOrg)
+		servers.handlers[simulatedOrg] = serving("org.", nil)
+
+		Expect(resolved("www.example.org.", dns.TypeA)).Should(HaveReturnCode(dns.RcodeNameError))
+		Expect(sut.delegations.get("example.org.")).Should(BeNil())
+		Expect(sut.delegations.get("org.")).ShouldNot(BeNil())
+	})
+
+	Describe("a failed resolution", func() {
+		BeforeEach(func() {
+			delete(servers.handlers, simulatedExampleCom)
+
+			_, err := resolve("www.example.com.", dns.TypeA)
+			Expect(err).Should(HaveOccurred())
+			servers.forget()
+		})
+
+		It("is not tried again for a short time", func() {
+			_, err := resolve("WWW.example.com.", dns.TypeA)
+			Expect(err).Should(MatchError(ContainSubstring("simulated timeout")))
+			Expect(servers.asked).Should(BeEmpty())
+
+			_, ttl := sut.failures.Get("www.example.com. 1 false")
+			Expect(ttl).Should(BeNumerically("~", recursionFailureTTL, time.Second))
+		})
+
+		It("does not affect another question", func() {
+			_, err := resolve("www.example.com.", dns.TypeAAAA)
+			Expect(err).Should(HaveOccurred())
+			Expect(servers.asked).ShouldNot(BeEmpty())
+		})
+
+		It("is tried again after a flush", func() {
+			sut.FlushCaches(ctx)
+
+			_, err := resolve("www.example.com.", dns.TypeA)
+			Expect(err).Should(HaveOccurred())
+			Expect(servers.asked).ShouldNot(BeEmpty())
+		})
 	})
 
 	It("asks the parent zone in time if many servers of a cached zone are silent", func() {
@@ -762,6 +851,40 @@ var _ = Describe("RecursiveResolver", func() {
 
 			_, err := resolve("www.z0.com.", dns.TypeA)
 			Expect(err).Should(MatchError(ContainSubstring("nesting depth of 5")))
+		})
+
+		It("refuses more concurrent recursions than allowed", func() {
+			started, release := make(chan struct{}), make(chan struct{})
+			first := make(chan error, 1)
+
+			Expect(sut.slots).Should(HaveCap(maxRecursions))
+			sut.slots = make(chan struct{}, 1)
+			sut.timeout = time.Minute
+			sut.exchange = func(ctx context.Context, query *dns.Msg, server net.IP) (*dns.Msg, error) {
+				if server.String() == simulatedRoot && query.Question[0].Name == "www.example.com." {
+					close(started)
+					<-release
+				}
+
+				return servers.exchange(ctx, query, server)
+			}
+
+			go func() {
+				_, err := resolve("www.example.com.", dns.TypeA)
+				first <- err
+			}()
+
+			Eventually(started).Should(BeClosed())
+
+			_, err := resolve("www.example.org.", dns.TypeA)
+			Expect(err).Should(MatchError(errTooManyRecursions))
+
+			close(release)
+			Eventually(first).Should(Receive(Succeed()))
+			Eventually(func() int { return len(sut.slots) }).Should(BeZero())
+
+			// the refusal is not kept
+			resolved("www.example.org.", dns.TypeA)
 		})
 
 		It("ends at the overall deadline", func() {

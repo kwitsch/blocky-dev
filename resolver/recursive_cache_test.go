@@ -165,6 +165,23 @@ var _ = Describe("Cache of the RecursiveResolver", func() {
 		Expect(err).Should(MatchError(ContainSubstring("simulated error")))
 	})
 
+	It("reloads no zone before the resolver is complete", func() {
+		cfg.Prefetch = true
+		cfg.PrefetchThreshold = 0
+
+		// with this timeout, a reload fails before it asks a server, and the zone is removed
+		_, err := NewRecursiveResolver(ctx, config.Recursion{Enable: true, Caching: cfg}, config.Duration(1),
+			config.IPVersionV4, func(inner cache.ExpiringCache[[]byte]) (cache.ExpiringCache[[]byte], error) {
+				inner.Put(zone, encodeDelegation(newDelegationFor(0)), time.Millisecond)
+
+				// longer than the cleanup interval of the cache
+				Consistently(inner.TotalCount, "11s", "100ms").Should(Equal(1))
+
+				return inner, nil
+			})
+		Expect(err).Should(Succeed())
+	})
+
 	It("is not used if it is disabled", func() {
 		cfg.MaxTTL = -1
 		sut := newSUT(nil)
